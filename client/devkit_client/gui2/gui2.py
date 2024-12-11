@@ -2136,6 +2136,16 @@ class UpdateTitle(ToolWindow):
             self.modal_wait.signal_task_done.connect(set_480_message)
 
     def do_upload(self):
+        if not os.path.isdir(self.local_folder):
+            failed_future = concurrent.futures.Future()
+            failed_future.set_exception(Exception(f'"{self.local_folder}" is not a valid folder!\n\nMake sure "Local Folder" is set in the "Title Upload" tab.'))
+            self.modal_wait = ModalWait(
+                self.viewport,
+                self.toolbar,
+                'Source folder for upload is misconfigured',
+                failed_future,
+            )
+            return
         # build the rsync command line args for filtering upload content
         filter_args = []
         filter_tokens = shlex.split(self.filter_patterns[self.filter_mode])
