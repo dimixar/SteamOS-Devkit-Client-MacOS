@@ -3174,7 +3174,7 @@ class ImGui_SDL2_Viewport:
             sdl2.SDL_SetHint(sdl2.SDL_HINT_VIDEODRIVER, b"wayland,x11")
 
         if sdl2.SDL_Init(sdl2.SDL_INIT_EVERYTHING) < 0:
-            raise Exception('SDL_Init failed: %d'.format(sdl2.SDL_GetError()))
+            raise Exception(f'SDL_Init failed: {sdl2.SDL_GetErrorMsg()}')
 
         if self._create_gl_window(best_settings=True):
             return
