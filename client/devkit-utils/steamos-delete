@@ -43,7 +43,7 @@ if __name__ == '__main__':
         logger.warning(f'Steam client sync of devkit games failed: {e}')
 
     if conf.reset_steam_client:
-        # first make sure any side loaded trampoline has been deleted
+        # first make sure any sideloaded trampoline has been deleted
         devkit_steam_trampoline_path = os.path.join(DEVKIT_TOOL_FOLDER, 'devkit-steam')
         if os.path.exists(devkit_steam_trampoline_path):
             os.unlink(devkit_steam_trampoline_path)

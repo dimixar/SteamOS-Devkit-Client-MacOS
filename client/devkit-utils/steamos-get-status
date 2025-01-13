@@ -35,8 +35,8 @@ class SteamStatus(enum.Enum):
             SteamStatus.NOT_RUNNING: 'not running',
             SteamStatus.OS: 'OS client',
             SteamStatus.OS_DEV: 'OS client dev mode',
-            SteamStatus.SIDE: 'side loaded client',
-            SteamStatus.VSCODE: 'vscode side loaded client',
+            SteamStatus.SIDE: 'sideloaded client',
+            SteamStatus.VSCODE: 'vscode sideloaded client',
             SteamStatus.ERROR: 'error',
         }
         return DESCRIPTIONS[self]
@@ -55,8 +55,8 @@ class SteamConfig(enum.Enum):
         DESCRIPTIONS = {
             SteamConfig.OS: 'OS client',
             SteamConfig.OS_DEV: 'OS client dev mode',
-            SteamConfig.SIDE: 'side loaded client',
-            SteamConfig.VSCODE: 'vscode side loaded client',
+            SteamConfig.SIDE: 'sideloaded client',
+            SteamConfig.VSCODE: 'vscode sideloaded client',
             SteamConfig.ERROR: 'error',
         }
         return DESCRIPTIONS[self]
@@ -378,7 +378,7 @@ if __name__ == '__main__':
         logger.info(f'Steam client config    : {steam_configuration.description}')
         logger.info(f'Steam OS client branch : {osclient_branch}')
         logger.info(f'Steam OS client version: {osclient_version}')
-        logger.info(f"Side loaded client     : {'available' if has_side_loaded_client else 'not installed'}")
+        logger.info(f"Sideloaded client     : {'available' if has_side_loaded_client else 'not installed'}")
         logger.info(f'OS client arguments    : {steam_default_args()!r}')
         logger.info(f"Foxnet backend         : {'yes' if has_foxnet_connectivity else 'no'}")
         logger.info(f"Foxnet hostname        : {foxnet_hostname}")

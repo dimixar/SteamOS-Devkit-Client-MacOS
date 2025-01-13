@@ -217,7 +217,7 @@ class DevkitCommands:
                 # pretty rare, worth a mention
                 logger.info('Not connected to a Deck - ignoring restart steam flag')
             else:
-                # side loaded Steam client:
+                # sideloaded Steam client:
                 # new_game_args.argv is a single string wrapped in a list (one element), and is the full command to execute
                 command = ' '.join(new_game_args.argv)
                 self._set_steam_client(devkit, 'SteamStatus.SIDE', command, None, True, gdbserver)
@@ -646,7 +646,7 @@ class Devkit:
             return (self.service_name, devkit_client.MachineNameType.SERVICE_NAME)
         return (self.address, devkit_client.MachineNameType.ADDRESS)
 
-    # Uploading and debugging a side loaded Steam client - only relevant to Valve
+    # Uploading and debugging a sideloaded Steam client - only relevant to Valve
     @property
     def is_steamdeck(self):
         return self.steamos_status.get('steamdeck', False)
@@ -1478,10 +1478,10 @@ class DevkitsWindow(ToolWindow):
                         ( 'OS client with command line', 'SteamStatus.OS_DEV' ),
                     ]
                     if steamos_status['has_side_loaded_client']:
-                        config_options.append( ( 'side loaded client', 'SteamStatus.SIDE' ) )
+                        config_options.append( ( 'sideloaded client', 'SteamStatus.SIDE' ) )
                     status_lookup = steamos_status['steam_status']
                     if status_lookup == 'SteamStatus.VSCODE':
-                        status_lookup = 'SteamStatus.SIDE' # don't distinguish, just say 'side loaded client'
+                        status_lookup = 'SteamStatus.SIDE' # don't distinguish, just say 'sideloaded client'
                     steam_config_index = 0
                     try:
                         steam_config_index = [ v[1] for v in config_options ].index(status_lookup)
@@ -1824,7 +1824,7 @@ class UpdateTitle(ToolWindow):
         self.skip_newer_files = False
         self.verify_checksums = False
         self.start_command = ''
-        # This option only affects Steam side loaded client uploads, which is a Valve only feature
+        # This option only affects Steam sideloaded client uploads, which is a Valve only feature
         self.restart_steam = True
         self.steam_play = False
         self.steam_play_debug = False
@@ -2048,7 +2048,7 @@ class UpdateTitle(ToolWindow):
         if self.devkits_window.selected_devkit.is_steamdeck and self.title_name.lower() == 'steam':
             imgui.text('Restart:')
             imgui.next_column()
-            clicked, v = imgui.checkbox('Restart Steam side loaded client on upload', self.restart_steam)
+            clicked, v = imgui.checkbox('Restart Steam sideloaded client on upload', self.restart_steam)
             imgui.next_column()
             if clicked:
                 self.restart_steam = v
@@ -2220,7 +2220,7 @@ class UpdateTitle(ToolWindow):
                 # In order to avoid creating confusion the other way though, about builds getting done but no uploads happening,
                 # let's abuse the modal system and pop an obnoxious message
                 failed_future = concurrent.futures.Future()
-                failed_future.set_exception(Exception(f'Received a build success notification for {name!r}, but the device is not configured to run a side loaded Steam client ({client_config}), stopping.'))
+                failed_future.set_exception(Exception(f'Received a build success notification for {name!r}, but the device is not configured to run a sideloaded Steam client ({client_config}), stopping.'))
                 self.modal_wait = ModalWait(
                     self.viewport,
                     self.toolbar,

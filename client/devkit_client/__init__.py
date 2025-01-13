@@ -1174,7 +1174,7 @@ def new_or_ensure_game(args):
             raise Exception(json_output['error'])
         logger.info(json_output['success'])
     else:
-        # if the steam side loaded client was already running, then we just paved over it with our upload!
+        # if the steam sideloaded client was already running, then we just paved over it with our upload!
         # under those conditions, the game-updated hook often gets stuck or throws exceptions
         # (because the steam process is still running, but badly mangled and unresponsive)
         # really, we should stop steam and keep gamescope in a holding pattern before we upload ..
@@ -1204,7 +1204,7 @@ def set_steam_client(args):
     # Supported incoming args.name values:
     # None, 'default' or 'SteamStatus.OS': reset to the default OS client
     # 'SteamStatus.OS_DEV': setup the default OS client in 'dev mode'
-    # 'steam' or 'SteamStatus.SIDE': setup the side loaded Steam client
+    # 'steam' or 'SteamStatus.SIDE': setup the sideloaded Steam client
     if args.name is None or args.name == 'default':
         args.name = 'SteamStatus.OS'
     elif args.name == 'steam':
