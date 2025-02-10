@@ -107,7 +107,7 @@ def steam_process_get_args():
     try:
         (_, args) = steam_process_get_path_and_args()
     except:
-        return None
+        return ''
     return args
 
 def steam_status():
@@ -360,7 +360,7 @@ if __name__ == '__main__':
             'steam_osclient_version': osclient_version,
             'has_side_loaded_client': has_side_loaded_client,
             'steam_default_args': steam_default_args(),
-            'steam_current_args': steam_process_get_args(), # None, or a list
+            'steam_current_args': steam_process_get_args(),
             'has_foxnet_connectivity': has_foxnet_connectivity,
             'foxnet_hostname': foxnet_hostname,
             'user_password_is_set': _user_password_is_set,

@@ -1514,7 +1514,7 @@ class DevkitsWindow(ToolWindow):
                         if imgui.button('Reset'):
                             # Reset to the default arguments out of gamescope-session
                             self.steam_client_args = ' '.join(steamos_status['steam_default_args'])
-                        current_args = ' '.join(steamos_status['steam_current_args']) if steamos_status['steam_current_args'] is not None else None
+                        current_args = ' '.join(steamos_status['steam_current_args'])
                         dirty = self.steam_client_args != current_args
                         if dirty:
                             imgui.same_line()

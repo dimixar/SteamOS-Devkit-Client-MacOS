@@ -1690,7 +1690,7 @@ def set_session(args):
                 # give a bit extra for the steam client to start when in gamescope
                 if steamos_status['steam_status'] != 'SteamStatus.NOT_RUNNING':
                     return steamos_status
-        logger.warning(f'timeout waiting for requested session change')
+        logger.warning('timeout waiting for requested session change')
         return steamos_status # return the last status anyway
 
 def dump_controller_config(args):
