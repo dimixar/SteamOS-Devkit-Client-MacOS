@@ -263,17 +263,18 @@ if __name__ == '__main__':
 
     os_info = get_os_info()
     assert os_info is not None
-    steamdeck = os_info.get('VARIANT_ID', None).startswith('steamdeck')
+    # Expecting this to be stable across SteamOS, whitelabel 'Holo' etc.
+    is_steamos = os_info.get('ID', None) == 'steamos'
     os_name = os_info.get('PRETTY_NAME', None)
     os_version = os_info.get('BUILD_ID', None)
 
     _steam_launch_flags = steam_launch_flags()
 
-    if not steamdeck:
+    if not is_steamos:
         # the rest of this script pulls status info that is very specific to Jupiter
         if conf.json:
             ret = {
-                'steamdeck': steamdeck,
+                'is_steamos': is_steamos,
                 'os_name': os_name,
                 'os_version': os_version,
                 'os_info': os_info,
@@ -346,7 +347,7 @@ if __name__ == '__main__':
 
     if conf.json:
         ret = {
-            'steamdeck': steamdeck,
+            'is_steamos': is_steamos,
             'os_name': os_name,
             'os_version': os_version,
             'os_info': os_info,

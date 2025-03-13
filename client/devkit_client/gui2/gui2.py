@@ -213,9 +213,9 @@ class DevkitCommands:
         if not result:
             raise Exception("new_or_ensure_game command failed, check console")
         if new_game_args.name.lower() == 'steam' and restart_steam:
-            if not devkit.is_steamdeck:
+            if not devkit.is_steamOS:
                 # pretty rare, worth a mention
-                logger.info('Not connected to a Deck - ignoring restart steam flag')
+                logger.info('Remote is not running SteamOS - ignoring restart steam flag')
             else:
                 # sideloaded Steam client:
                 # new_game_args.argv is a single string wrapped in a list (one element), and is the full command to execute
@@ -646,10 +646,12 @@ class Devkit:
             return (self.service_name, devkit_client.MachineNameType.SERVICE_NAME)
         return (self.address, devkit_client.MachineNameType.ADDRESS)
 
-    # Uploading and debugging a sideloaded Steam client - only relevant to Valve
+    # Implies that all devkit functionality is available
+    # Early versions of the devkit tool supported partial functionality via devkit service installs on generic linux
+    # (the old mode is deprecated)
     @property
-    def is_steamdeck(self):
-        return self.steamos_status.get('steamdeck', False)
+    def is_steamOS(self):
+        return self.steamos_status.get('is_steamos', False)
 
     @property
     def http_port(self):
@@ -1374,11 +1376,11 @@ class DevkitsWindow(ToolWindow):
             counter = 0
             for kit in online_kits:
                 description = kit.full_name
-                if kit.is_steamdeck:
-                    description += f' Deck OS: {kit.os_version}'
+                if kit.is_steamOS:
+                    description += f' SteamOS: {kit.os_version}'
                 else:
                     description += f' OS: {kit.os_name}'
-                if kit.is_steamdeck and not kit.user_password_is_set:
+                if kit.is_steamOS and not kit.user_password_is_set:
                     description += f' - user password is not set'
 
                 clicked, _ = imgui.checkbox(description, kit.name == self._selected_devkit_name)
@@ -1399,7 +1401,7 @@ class DevkitsWindow(ToolWindow):
                         return
                 counter += 1
             if self.selected_devkit is not None:
-                if self.selected_devkit.is_steamdeck:
+                if self.selected_devkit.is_steamOS:
                     active_buttons = [
                         RefreshStatus.BUTTON_NAME,
                         ListTitles.BUTTON_NAME,
@@ -1410,7 +1412,7 @@ class DevkitsWindow(ToolWindow):
                         CEFConsole.BUTTON_NAME,
                     ]
                 else:
-                    # The non-jupiter code path is likely bitrotting fast atm
+                    # Non SteamOS functionality is deprecated
                     active_buttons = [
                         RefreshStatus.BUTTON_NAME,
                         ListTitles.BUTTON_NAME,
@@ -1426,7 +1428,7 @@ class DevkitsWindow(ToolWindow):
 
                 steamos_status = self.selected_devkit.steamos_status
                 assert steamos_status is not None
-                if self.selected_devkit.is_steamdeck:
+                if self.selected_devkit.is_steamOS:
                     # === gamescope / plasma session select ========================================
                     ljust=24
                     if self.valve_mode:
@@ -1523,7 +1525,7 @@ class DevkitsWindow(ToolWindow):
                     imgui.separator()
     
                 subtool_list = []
-                if self.selected_devkit.is_steamdeck:
+                if self.selected_devkit.is_steamOS:
                     # subtools requiring some amount of device side support, which we only enable against the deck
                     subtool_list += [
                         self.screenshot,
@@ -1531,7 +1533,7 @@ class DevkitsWindow(ToolWindow):
                         self.gpu_trace,
                         self.rgp_capture,
                     ]
-                # subtools that work against Steam linux desktop targets too
+                # deprecated: subtools that would work against generic linux
                 subtool_list += [
                     self.renderdoc_capture,
                     self.proton_logs,
@@ -2045,7 +2047,7 @@ class UpdateTitle(ToolWindow):
         else:
             self.steam_play = False
 
-        if self.devkits_window.selected_devkit.is_steamdeck and self.title_name.lower() == 'steam':
+        if self.devkits_window.selected_devkit.is_steamOS and self.title_name.lower() == 'steam':
             imgui.text('Restart:')
             imgui.next_column()
             clicked, v = imgui.checkbox('Restart Steam sideloaded client on upload', self.restart_steam)
@@ -2869,11 +2871,11 @@ class ControllerConfigs(SubTool):
 
     def setup(self):
         super(ControllerConfigs, self).setup()
-        if not self.FOLDER_KEY in self.settings:
+        if self.FOLDER_KEY not in self.settings:
             self.settings[self.FOLDER_KEY] = str(pathlib.Path(os.path.expanduser('~/SteamDeck_ControllerConfigs')))
-        if not self.APPID_KEY in self.settings:
+        if self.APPID_KEY not in self.settings:
             self.settings[self.APPID_KEY] = ''
-        if not self.GAMEID_KEY in self.settings:
+        if self.GAMEID_KEY not in self.settings:
             self.settings[self.GAMEID_KEY] = ''
 
     def devkits_window_draw(self, selected_devkit):
@@ -2959,7 +2961,7 @@ class DeleteTitle(SubTool):
         changed, v = imgui.checkbox('Delete all devkit titles', self.settings[self.DELETE_ALL_KEY])
         if changed:
             self.settings[self.DELETE_ALL_KEY] = v
-        if selected_devkit.is_steamdeck:
+        if selected_devkit.is_steamOS:
             imgui.same_line()
             changed, v = imgui.checkbox('Delete local Steam content + reset client', self.settings[self.RESET_STEAM_KEY])
             if changed:
