@@ -112,8 +112,6 @@ else:
 RESTART_SDDM = '/usr/bin/steamos-polkit-helpers/steamos-restart-sddm'
 REBOOT_NOW = '/usr/bin/steamos-polkit-helpers/steamos-reboot-now'
 
-import devkit_client.proxy
-
 logger = logging.getLogger(__name__)
 
 SUBPROCESS_CREATION_FLAGS = 0

@@ -39,6 +39,7 @@ import imgui
 import imgui.integrations.sdl2
 
 import devkit_client
+import devkit_client.proxy
 from devkit_client import SteamPlayDebug
 import paramiko
 import zeroconf
