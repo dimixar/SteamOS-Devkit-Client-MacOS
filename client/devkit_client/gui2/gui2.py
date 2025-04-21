@@ -41,7 +41,7 @@ import imgui.integrations.sdl2
 import devkit_client
 from devkit_client import SteamPlayDebug
 import paramiko
-import devkit_client.zeroconf as zeroconf
+import zeroconf
 
 from devkit_client.icon import ICON_FILENAME
 
@@ -1081,6 +1081,7 @@ class DevkitsWindow(ToolWindow):
         self.tick_without_devkit = True
         self.zc = None
         self.zc_listener = None
+        self.zc_browser = None
         self.devkits = collections.OrderedDict()
         self._selected_devkit_name = None
         # Keep the same devkit selected across application restarts
@@ -1100,7 +1101,7 @@ class DevkitsWindow(ToolWindow):
         super(DevkitsWindow, self).setup()
         self.zc = zeroconf.Zeroconf()
         self.zc_listener = devkit_client.ServiceListener(self.zc)
-        zeroconf.ServiceBrowser(
+        self.zc_browser = zeroconf.ServiceBrowser(
             self.zc,
             devkit_client.STEAM_DEVKIT_TYPE,
             self.zc_listener

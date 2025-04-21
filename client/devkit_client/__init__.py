@@ -62,7 +62,6 @@ if platform.system() == 'Windows':
     import winreg
 
 import paramiko
-import devkit_client.zeroconf as zeroconf
 import devkit_client.captured_popen as captured_popen
 import devkit_client.custom_terminal as custom_terminal
 import signalslot
@@ -402,7 +401,7 @@ class ServiceListener:
         assert g_zeroconf_listener is None
         g_zeroconf_listener = self
 
-    def remove_service(self, zeroconf, type, name):
+    def remove_service(self, _, type, name):
         # Called from the zeroconf thread
         assert type == STEAM_DEVKIT_TYPE, (name, type)
         assert name.endswith('.' + type), (name, type)
@@ -414,7 +413,7 @@ class ServiceListener:
         del self.devkits[service_name]
         self.devkit_events.put(('del', service_name))
 
-    def add_service(self, zeroconf, type, name):
+    def add_service(self, _, type, name):
         # Called from the zeroconf thread
         assert type == STEAM_DEVKIT_TYPE, (name, type)
         assert name.endswith('.' + type), (name, type)

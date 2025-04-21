@@ -20,3 +20,4 @@ pycparser
 PyNaCl
 six
 imgui[sdl2]
+zeroconf
