@@ -109,7 +109,7 @@ else:
         )
     )
 
-RESTART_SDDM = '/usr/bin/steamos-polkit-helpers/steamos-restart-sddm'
+RESTART_SDDM = '/usr/bin/steamos-session-select gamescope'
 REBOOT_NOW = '/usr/bin/steamos-polkit-helpers/steamos-reboot-now'
 
 logger = logging.getLogger(__name__)

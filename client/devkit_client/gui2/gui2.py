@@ -3000,7 +3000,7 @@ class DeleteTitle(SubTool):
             )
 
 class RestartSDDM(SubTool):
-    BUTTON_NAME = 'Restart Steam/SDDM'
+    BUTTON_NAME = 'Restart Steam'
 
     def on_pressed(self, name, selected_devkit, **kwargs):
         if name != self.BUTTON_NAME:
@@ -3009,7 +3009,7 @@ class RestartSDDM(SubTool):
         self.modal_wait = ModalWait(
             self.viewport,
             self.toolbar,
-            f'Restarting SDDM on {selected_devkit.name}',
+            f'Restarting Steam on {selected_devkit.name}',
             task_future,
             exit_on_success=True,
         )
