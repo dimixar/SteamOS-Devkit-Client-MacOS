@@ -33,8 +33,8 @@ if __name__ == '__main__':
         gamepath = os.path.expanduser( os.path.join( '~/devkit-game', conf.delete_title ) )
         if not os.path.isdir(gamepath):
             print(f'Not found: {gamepath}')
-            sys.exit(1)
-        subprocess.check_call(f'rm -r {gamepath}', shell=True)
+        else:
+            subprocess.check_call(f'rm -r {gamepath}', shell=True)
 
     # synchronize the Steam client's view of the devkit games with the on disk state
     try:
