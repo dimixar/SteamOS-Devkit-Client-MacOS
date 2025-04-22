@@ -309,7 +309,7 @@ if __name__ == '__main__':
     if steam_status in (SteamStatus.OS, SteamStatus.OS_DEV) :
         steam_status_description += f', on branch {osclient_branch!r}'
         if osclient_version is not None:
-            utc_date_string = datetime.datetime.utcfromtimestamp(osclient_version).isoformat()
+            utc_date_string = datetime.datetime.fromtimestamp(osclient_version, datetime.UTC).isoformat()
             steam_status_description += f', version {osclient_version} {utc_date_string}'
 
     has_side_loaded_client = os.path.exists(
@@ -335,7 +335,7 @@ if __name__ == '__main__':
                                          shell=True,
                                          universal_newlines=True)
         logger.debug(output)
-        (_, major, minor, _) = re.split('gamescope (.*?)\.(.*?)\..*', output)
+        (_, major, minor, _) = re.split(r'gamescope (.*?)\.(.*?)\..*', output)
         major = int(major)
         minor = int(minor)
         if major < 3:
