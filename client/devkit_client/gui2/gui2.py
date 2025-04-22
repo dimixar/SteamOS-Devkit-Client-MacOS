@@ -722,10 +722,6 @@ class Devkit:
         elif 'PROTON_LOG' in status_flags:
             del status_flags['PROTON_LOG']
 
-    @property
-    def gamescope_supports_xprop(self):
-        return self.steamos_status.get('gamescope_supports_xprop', False)
-
     def has_mdns_service(self):
         return self.service_name is not None
 
@@ -2432,8 +2428,7 @@ class Screenshot(SubTool):
     TIMESTAMP_KEY = 'Screenshot.timestamp'
     MODE_KEY = 'Screenshot.mode'
 
-    def setup(self, force_xprop):
-        self.force_xprop = force_xprop
+    def setup(self):
         if not self.FOLDER_KEY in self.settings:
             self.settings[self.FOLDER_KEY] = str(pathlib.Path(os.path.expanduser('~/Pictures')))
         if not self.FILENAME_KEY in self.settings:
@@ -2445,8 +2440,7 @@ class Screenshot(SubTool):
         super(Screenshot, self).setup()
 
     def devkits_window_draw(self, selected_devkit):
-        xprop = None
-        use_xprop = selected_devkit.gamescope_supports_xprop or self.force_xprop
+        xprop = None # passes down the type of screenshot
 
         imgui.text('Folder:')
         imgui.same_line()
@@ -2468,22 +2462,21 @@ class Screenshot(SubTool):
         if clicked:
             self.settings[self.TIMESTAMP_KEY] = v
 
-        if use_xprop:
-            imgui.same_line()
-            mode_choices = [
-                'baseplane only',
-                'all real layers',
-                'full composition',
-                'screen buffer'
-                ]
-            imgui.push_item_width(16*CHARACTER_WIDTH)
-            clicked, selected_index = imgui.combo(
-                '##ScreenshotMode', self.settings[self.MODE_KEY] - 1, mode_choices
-            )
-            imgui.pop_item_width()
-            if clicked:
-                self.settings[self.MODE_KEY] = selected_index + 1
-            xprop = self.settings[self.MODE_KEY]
+        imgui.same_line()
+        mode_choices = [
+            'baseplane only',
+            'all real layers',
+            'full composition',
+            'screen buffer'
+            ]
+        imgui.push_item_width(16*CHARACTER_WIDTH)
+        clicked, selected_index = imgui.combo(
+            '##ScreenshotMode', self.settings[self.MODE_KEY] - 1, mode_choices
+        )
+        imgui.pop_item_width()
+        if clicked:
+            self.settings[self.MODE_KEY] = selected_index + 1
+        xprop = self.settings[self.MODE_KEY]
 
         imgui.same_line()
         # gross - plz halp with layout
@@ -3443,10 +3436,6 @@ def main():
             '--with-cmder', required=False, action='store',
             help='Configure run in terminal to use given exe with cmder syntax. Set to blank to clear.'
         )
-    parser.add_argument(
-        '--screenshot-force-xprop', required=False, action='store_true',
-        help='Force using xprop for screenshots, overriding the gamescope version check.'
-    )
 
     conf = parser.parse_args()
 
@@ -3494,7 +3483,7 @@ def main():
     toolbar.setup()
 
     screenshot = Screenshot(devkit_commands, viewport, toolbar, settings)
-    screenshot.setup(conf.screenshot_force_xprop)
+    screenshot.setup()
     perf_overlay = PerfOverlay(devkit_commands, viewport, toolbar, settings)
     perf_overlay.setup()
     gpu_trace = GPUTrace(devkit_commands, viewport, toolbar, settings)
