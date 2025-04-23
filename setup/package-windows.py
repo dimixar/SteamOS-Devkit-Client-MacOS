@@ -10,6 +10,8 @@ import zipfile
 assert sys.platform == 'win32'          # windows only
 assert sys.prefix != sys.base_prefix    # must be executed in the virtualenv
 
+from __init__ import PYTHON_PREFIX
+
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 SETUP_DIR = os.path.abspath(os.path.dirname(__file__))
 CLIENT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), r'..\client'))
@@ -59,7 +61,7 @@ if __name__ == '__main__':
     print(f'Build the package')
     subprocess.check_call([r'.\Scripts\python.exe', r'.\setup\cxfreeze-windows.py', 'build'], cwd=ROOT_DIR)
 
-    shutil.copytree(os.path.join(BUILD_DIR, 'exe.win-amd64-3.12'), DIST_DIR, dirs_exist_ok=True)
+    shutil.copytree(os.path.join(BUILD_DIR, f'exe.win-amd64-{PYTHON_PREFIX}'), DIST_DIR, dirs_exist_ok=True)
 
     for name in ('devkit-msvsmon', 'devkit-utils', 'gpuvis'):
         dir_path = os.path.join(CLIENT_DIR, name)
@@ -95,6 +97,15 @@ if __name__ == '__main__':
 
     shutil.copy(os.path.join(ROOT_DIR, 'ChangeLog'), DIST_DIR)
     shutil.copy(os.path.join(CLIENT_DIR, ICON_FILENAME), DIST_DIR)
+
+    # workaround for cx_Freeze doing some bad .pyd copies
+    # see https://github.com/marcelotduarte/cx_Freeze/issues/2926
+    bad = os.path.join(DIST_DIR, 'lib', 'zeroconf', f'__init__.cp{PYTHON_PREFIX.replace('.','')}-win_amd64.pyd')
+    if os.path.exists(bad):
+        print(f'Remove cz_Freeze bug file: {bad}')
+        os.remove(bad)
+    else:
+        print(f'No cz_Freeze bug file: {bad}')
 
     zippath = os.path.join(ROOT_DIR, 'devkit-gui-win64.zip')
     print(f'Creating archive: {zippath}')

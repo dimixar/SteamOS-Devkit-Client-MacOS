@@ -6,6 +6,8 @@ import os
 import subprocess
 import shutil
 
+from __init__ import PYTHON_PREFIX
+
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 PACKAGE_FILE = 'devkit-gui-win64.zip'
 
@@ -38,7 +40,7 @@ if __name__ == '__main__':
     sys.stdout = Unbuffered(sys.stdout)
     sys.stderr = Unbuffered(sys.stderr)
 
-    call(f'python3.12 -m venv .')
+    call(f'python{PYTHON_PREFIX} -m venv .')
     interpreter = os.path.join(ROOT_DIR, r'Scripts\python.exe')
     call(f'{interpreter} -m pip install --upgrade pip')
     pip = os.path.join(ROOT_DIR, r'Scripts\pip.exe')
