@@ -98,15 +98,6 @@ if __name__ == '__main__':
     shutil.copy(os.path.join(ROOT_DIR, 'ChangeLog'), DIST_DIR)
     shutil.copy(os.path.join(CLIENT_DIR, ICON_FILENAME), DIST_DIR)
 
-    # workaround for cx_Freeze doing some bad .pyd copies
-    # see https://github.com/marcelotduarte/cx_Freeze/issues/2926
-    bad = os.path.join(DIST_DIR, 'lib', 'zeroconf', f'__init__.cp{PYTHON_PREFIX.replace('.','')}-win_amd64.pyd')
-    if os.path.exists(bad):
-        print(f'Remove cz_Freeze bug file: {bad}')
-        os.remove(bad)
-    else:
-        print(f'No cz_Freeze bug file: {bad}')
-
     zippath = os.path.join(ROOT_DIR, 'devkit-gui-win64.zip')
     print(f'Creating archive: {zippath}')
     subprocess.check_call(['7z', 'a', zippath, '.'], cwd=DIST_DIR)
