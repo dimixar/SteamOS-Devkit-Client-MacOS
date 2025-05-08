@@ -240,24 +240,15 @@ def _locate_cygwin_tool(name):
         assert os.path.exists(ret)
         return ret
     # Running from source:
-    # Locate cygwin. That's what we package. Windows ssh.exe isn't a compatible transport for rsync for instance
-    # This is the installation we recommend in the readme, since there can be multiple cygwin installs it's best to check first
-    ret = os.path.join(r'C:\cygwin64\bin', name)
-    if os.path.exists(ret):
-        return ret
-    # Look for cygpath.exe in system PATH, that would be the 'preferred' cygwin install if that's setup
-    # (don't look for 'name' e.g. ssh.exe lest you find Windows SSH which is not what we're looking for here)
-    ret = shutil.which('cygpath.exe')
-    if ret is not None:
-        ret = os.path.join(os.path.dirname(ret), name)
-        if os.path.exists(ret):
-            return ret
-    # Go poke at the registry then
+    # We normally package the cygwin tools when preparing builds for distribution.
+    # Windows ssh.exe isn't a compatible transport for rsync for instance, we need everything from the cygwin tree.
+    # Locate cygwin on the system and use it directly.
     CYGWIN_KEY = "SOFTWARE\\Cygwin\\setup"
     for hk in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
         try:
             key = winreg.OpenKey(hk, CYGWIN_KEY)
-        except FileNotFoundError as e:
+        except FileNotFoundError:
+            logger.error('Cygwin not found in registry')
             continue
         root = winreg.QueryValueEx(key, "rootdir")[0]
         ret = os.path.join(root, 'bin', name)

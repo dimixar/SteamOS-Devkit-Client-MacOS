@@ -1,0 +1,14 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Python: Devkit GUI",
+            "type": "python",
+            "request": "launch",
+            "program": "${workspaceFolder}/client/devkit-gui.py",
+            "console": "integratedTerminal",
+            "justMyCode": false,
+            "python": "${workspaceFolder}/Scripts/python.exe"
+        }
+    ]
+}
