@@ -1466,6 +1466,7 @@ class DevkitsWindow(ToolWindow):
                             )
     
                     # === Steam client config ========================================================
+                    ljust=24
                     imgui.text(f'{"Steam client":<{ljust}}:')
                     imgui.same_line()
                     imgui.push_item_width(30*CHARACTER_WIDTH)

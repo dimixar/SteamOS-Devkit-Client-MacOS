@@ -44,7 +44,7 @@ class CustomTerminal:
             return
 
         if style == 0 or term is None:
-            logger.info(f'Custom windows terminal is disabled')
+            logger.info('Custom windows terminal is disabled')
             self.settings[self.STYLE_KEY] = 0
             return
 
