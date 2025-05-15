@@ -1,0 +1,8 @@
+{
+    "[windows]": {
+        "python.defaultInterpreterPath": "${workspaceFolder}/Scripts/python.exe"
+    },
+    "[linux]": {
+        "python.defaultInterpreterPath": "${env:VIRTUAL_ENV}/python"
+    }
+}
