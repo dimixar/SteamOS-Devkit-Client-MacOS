@@ -240,7 +240,7 @@ class DevkitCommands:
 
         set_steam_client_args = SetSteamClientArgs(devkit, title_name, command, args, gdbserver)
         devkit_client.set_steam_client(set_steam_client_args)
-        self._restart_sddm(devkit)
+        self._restart_session(devkit)
         if wait:
             class GetStatusArgs:
                 def __init__(self, devkit):
@@ -336,17 +336,17 @@ class DevkitCommands:
     def rgp_capture(self, *args):
         return self.executor.submit(self._rgp_capture, *args)
 
-    def _restart_sddm(self, devkit):
-        class RestartSDDMArgs:
+    def _restart_session(self, devkit):
+        class RestartSessionArgs:
             def __init__(self, devkit):
                 self.machine, self.machine_name_type = devkit.machine_command_args
                 self.http_port = devkit.http_port
                 self.login = None
-        sddm_restart_args = RestartSDDMArgs(devkit)
-        devkit_client.restart_sddm(sddm_restart_args)
+        session_restart_args = RestartSessionArgs(devkit)
+        devkit_client.restart_session(session_restart_args)
 
-    def restart_sddm(self, devkit):
-        return self.executor.submit(self._restart_sddm, devkit)
+    def restart_session(self, devkit):
+        return self.executor.submit(self._restart_session, devkit)
 
     def _screenshot(self, *args):
 
@@ -559,7 +559,7 @@ class DevkitCommands:
 
     def _enable_cef_debugging(self, devkit):
         devkit_client.enable_cef_debugging(devkit)
-        self._restart_sddm(devkit)
+        self._restart_session(devkit)
         # we put a short wait so the status can pick up the right state
         time.sleep(5)
         return self._steamos_get_status(devkit)
@@ -1405,7 +1405,7 @@ class DevkitsWindow(ToolWindow):
                         ListTitles.BUTTON_NAME,
                         ChangePassword.BUTTON_NAME,
                         RemoteShell.BUTTON_NAME,
-                        RestartSDDM.BUTTON_NAME,
+                        RestartSession.BUTTON_NAME,
                         BrowseFiles.BUTTON_NAME,
                         CEFConsole.BUTTON_NAME,
                     ]
@@ -2993,17 +2993,18 @@ class DeleteTitle(SubTool):
                 exit_on_success=True,
             )
 
-class RestartSDDM(SubTool):
+class RestartSession(SubTool):
+    '''Restart the session on the selected device.'''
     BUTTON_NAME = 'Restart Steam'
 
     def on_pressed(self, name, selected_devkit, **kwargs):
         if name != self.BUTTON_NAME:
             return
-        task_future = self.devkit_commands.restart_sddm(selected_devkit)
+        task_future = self.devkit_commands.restart_session(selected_devkit)
         self.modal_wait = ModalWait(
             self.viewport,
             self.toolbar,
-            f'Restarting Steam on {selected_devkit.name}',
+            f'Restarting session on {selected_devkit.name}',
             task_future,
             exit_on_success=True,
         )
@@ -3501,8 +3502,8 @@ def main():
     delete_title.setup()
     list_titles = ListTitles(devkit_commands, viewport, toolbar, settings)
     list_titles.setup()
-    restart_sddm = RestartSDDM(devkit_commands, viewport, toolbar, settings)
-    restart_sddm.setup()
+    restart_session = RestartSession(devkit_commands, viewport, toolbar, settings)
+    restart_session.setup()
     browse_files = BrowseFiles(devkit_commands, viewport, toolbar, settings)
     browse_files.setup()
     change_password = ChangePassword(devkit_commands, viewport, toolbar, settings)

@@ -109,7 +109,7 @@ else:
         )
     )
 
-RESTART_SDDM = '/usr/bin/steamos-session-select gamescope'
+RESTART_SESSION = '/usr/bin/steamos-session-select gamescope'
 REBOOT_NOW = '/usr/bin/steamos-polkit-helpers/steamos-reboot-now'
 
 logger = logging.getLogger(__name__)
@@ -1543,9 +1543,9 @@ def config_steam_wrapper_flags(devkit, enable, disable):
     return (enable, disable)
 
 
-def restart_sddm(args):
+def restart_session(args):
     ssh = _open_ssh_for_args(args)
-    (_, _, exit_status) = _simple_ssh(ssh, RESTART_SDDM, check_status=True)
+    (_, _, exit_status) = _simple_ssh(ssh, RESTART_SESSION, check_status=True)
 
 
 def screenshot(args):
