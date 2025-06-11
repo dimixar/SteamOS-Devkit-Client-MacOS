@@ -1,3 +1,8 @@
+2025-06-11 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20250609.0
+	* Fix Proton remote debugging, and other misc. issues to support SteamOS 3.7.x
+
 2025-04-23 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20250423.0
