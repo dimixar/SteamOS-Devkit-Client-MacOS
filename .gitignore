@@ -4,3 +4,4 @@ client/imgui.ini
 __pycache__
 build
 dist
+.venv
