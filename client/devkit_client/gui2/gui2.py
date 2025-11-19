@@ -26,6 +26,7 @@ import shutil
 import urllib.error
 import subprocess
 import functools
+import tempfile
 
 if platform.system() == 'Windows':
     import winreg
@@ -39,7 +40,6 @@ import imgui
 import imgui.integrations.sdl2
 
 import devkit_client
-import devkit_client.proxy
 from devkit_client import SteamPlayDebug
 import paramiko
 import zeroconf
@@ -51,8 +51,6 @@ CHARACTER_HEIGHT = 14 # e.g. a line of text
 
 GAMEID_ALLOWED_PATTERN = '^[A-Za-z_][A-Za-z0-9_.]+$'
 
-GUEST_LAN_LIMITED_CONNECTIVITY = 'WARNING: DEVICE IS ON GUEST LAN - no network connectivity, cannot be used.'
-GUEST_LAN_PATTERN = 'DISABLE'
 
 TOGGLE_DEV_MODE = 'Make sure developer mode is enabled on the device. Could also be a network config or firewall issue.'
 
@@ -123,6 +121,8 @@ class DevkitCommands:
                 self.machine, self.machine_name_type = devkit.machine_command_args
                 self.http_port = devkit.http_port
                 self.login = None
+        # NOTE: there may be a situation where paramiko thinks we are registered (right above), but this step fails as if we were not
+        # (suggesting that maybe paramiko manages to open a connection with something else than only the devkit key?)
         devkit_client.sync_utils(SyncUtilsArgs(devkit), machine)
         # get general status info
         class GetStatusArgs:
@@ -180,16 +180,17 @@ class DevkitCommands:
     def register(self, *args):
         return self.executor.submit(self._register, *args)
 
-    def _update_game(self, devkit, restart_steam, gdbserver, steam_play, steam_play_debug, steam_play_debug_version, *args):
+    def _update_game(self, devkit, restart_steam, gdbserver, select_runtime, steam_play_debug, steam_play_debug_version, *args):
 
         class NewGameArgs:
-            def __init__(self, devkit, title_name, local_folder, delete_extraneous, skip_newer_files, verify_checksums, start_command, filter_args, dependencies, cancel_signal):
+            def __init__(self, devkit, restart_steam, title_name, local_folder, delete_extraneous, skip_newer_files, verify_checksums, args_or_cmdline, filter_args, dependencies, cancel_signal):
                 self.machine, self.machine_name_type = devkit.machine_command_args
+                self.restart_steam = restart_steam
                 self.http_port = devkit.http_port
                 self.name = title_name
                 self.directory = local_folder
-                assert type(start_command) is list
-                self.argv = start_command
+                assert type(args_or_cmdline) is list
+                self.argv = args_or_cmdline
                 self.login = None
                 self.delete_extraneous = delete_extraneous
                 self.skip_newer_files = skip_newer_files
@@ -198,76 +199,35 @@ class DevkitCommands:
                 self.steam_play_debug = SteamPlayDebug.Disabled
                 self.deps = dependencies
                 self.cancel_signal = cancel_signal
+                # An array of name=value entries that will go into the settings file
+                self.set_keyval = []
 
-        new_game_args = NewGameArgs(devkit, *args)
-        if steam_play:
+        new_game_args = NewGameArgs(devkit, restart_steam, *args)
+        if select_runtime == devkit_client.RuntimeOptions.SteamPlay:
             # access via getattr in the low level
-            new_game_args.set = [
+            new_game_args.set_keyval = [
                 'steam_play=1',
                 f'steam_play_debug={int(steam_play_debug)}',
                 f'steam_play_debug_version={steam_play_debug_version}'
             ]
             new_game_args.steam_play_debug = steam_play_debug
         else:
-            new_game_args.set = ['steam_play=0']
+            new_game_args.set_keyval = ['steam_play=0']
+        if select_runtime != devkit_client.RuntimeOptions.Unspecified:
+            compat_tool_alias = devkit_client.RUNTIME_ALIASES.get(select_runtime, None)
+            if compat_tool_alias:
+                new_game_args.set_keyval.append(f'compat_tool={compat_tool_alias}')
+        if gdbserver:
+            new_game_args.set_keyval.append('gdbserver=1')
+        if restart_steam and devkit.is_deckard:
+            devkit.client_is_masked = True
         result = devkit_client.new_or_ensure_game(new_game_args)
         if not result:
             raise Exception("new_or_ensure_game command failed, check console")
-        if new_game_args.name.lower() == 'steam' and restart_steam:
-            if not devkit.is_steamOS:
-                # pretty rare, worth a mention
-                logger.info('Remote is not running SteamOS - ignoring restart steam flag')
-            else:
-                # sideloaded Steam client:
-                # new_game_args.argv is a single string wrapped in a list (one element), and is the full command to execute
-                command = ' '.join(new_game_args.argv)
-                self._set_steam_client(devkit, 'SteamStatus.SIDE', command, None, True, gdbserver)
         return True
 
     def update_game(self, *args):
         return self.executor.submit(self._update_game, *args)
-
-    def _set_steam_client(self, devkit, title_name, command, args, wait, gdbserver):
-        class SetSteamClientArgs:
-            def __init__(self, devkit, title_name, command, args, gdbserver):
-                self.machine, self.machine_name_type = devkit.machine_command_args
-                self.login = None
-                self.http_port = devkit.http_port
-                self.name = title_name
-                self.command = command
-                self.args = args
-                self.gdbserver = gdbserver
-
-        set_steam_client_args = SetSteamClientArgs(devkit, title_name, command, args, gdbserver)
-        devkit_client.set_steam_client(set_steam_client_args)
-        self._restart_session(devkit)
-        if wait:
-            class GetStatusArgs:
-                def __init__(self, devkit):
-                    self.machine, self.machine_name_type = devkit.machine_command_args
-                    self.http_port = devkit.http_port
-                    self.login = None
-            get_status_args = GetStatusArgs(devkit)
-            count = 0
-            while count < 10:
-                count += 1
-                time.sleep(1)
-                try:
-                    steamos_status = devkit_client.steamos_get_status(get_status_args)
-                except Exception as e:
-                    devkit_client.log_exception(e)
-                    logger.error('SteamOS get status failed during set steam client, wait and retry')
-                    continue
-                if steamos_status is None:
-                    continue # is also error condition on the status
-                devkit.steamos_status = steamos_status
-                self.signal_steamos_status.emit(devkit=devkit)
-                if devkit.steam_client_status != 'SteamStatus.NOT_RUNNING':
-                    return True # reached the other side
-        return True
-
-    def set_steam_client(self, *args):
-        return self.executor.submit(self._set_steam_client, *args)
 
     def _sync_logs(self, devkit, logs_folder):
         class SyncLogsArgs:
@@ -342,8 +302,10 @@ class DevkitCommands:
                 self.machine, self.machine_name_type = devkit.machine_command_args
                 self.http_port = devkit.http_port
                 self.login = None
+                self.is_deckard = devkit.is_deckard
         session_restart_args = RestartSessionArgs(devkit)
         devkit_client.restart_session(session_restart_args)
+        devkit.client_is_masked = False
 
     def restart_session(self, devkit):
         return self.executor.submit(self._restart_session, devkit)
@@ -353,6 +315,7 @@ class DevkitCommands:
         class ScreenshotArgs:
             def __init__(self, devkit, folder, filename, do_timestamp, xprop):
                 self.machine, self.machine_name_type = devkit.machine_command_args
+                self.is_deckard = devkit.is_deckard
                 self.http_port = devkit.http_port
                 self.login = None
                 self.folder = folder
@@ -393,50 +356,8 @@ class DevkitCommands:
             http_port=devkit.http_port
         )
 
-        if platform.system() == 'Windows' and machine.address in ('127.0.0.1', 'localhost'):
-            # Valve specific: devkits may be accessed via a portforwarding over the local interface,
-            # both the ssh and http service ports are forwarded
-            # ssh is always forwarded to 22 atm
-            # but http is forwarded to 32001, because some Valve devs have an unrelated service already using 32000
-            # so we check 32001 first, then 32000 as a fallback (although that last one really shouldn't happen in our forwarding setups)
-            # additionally, the devkit client is started before the tunnels are in place, so give ourselves plenty of extra time to retry
-            attempts = 1
-            max_attempts = 5
-            while attempts < max_attempts:
-                assert devkit.service_name is None # mDNS not relevant here, this is for 'add by IP' only
-                devkit.http_connectivity = False
-                for test_port in (devkit_client.DEFAULT_DEVKIT_SERVICE_HTTP+1, devkit_client.DEFAULT_DEVKIT_SERVICE_HTTP):
-                    if self._check_port(machine.address, test_port):
-                        devkit.http_port = test_port
-                        logger.info(f'Possible devkit service responding on {machine.address}:{devkit.http_port}')
-                        devkit.http_connectivity = True
-                if not devkit.http_connectivity:
-                    logger.warning('devkit service on portforwarded local ports is not responding, wait and try again')
-                    time.sleep(5)
-                    if self.shutting_down:
-                        logger.warning('tool is shutting down, early out of _check_connectivity')
-                        devkit.state = DevkitState.devkit_release
-                    # could have been released from elsewhere while we were sleeping too
-                    if devkit.state == DevkitState.devkit_release:
-                        raise DevkitReleased()
-                    attempts += 1
-                else:
-                    # if we had to do loop and wait for the tunnel, the machine info is incomplete and causes problems, so refresh
-                    machine = devkit_client.resolve_machine(
-                        devkit.machine_command_args[0],
-                        name_type=devkit.machine_command_args[1],
-                        http_port=devkit.http_port
-                    )
-                    # continue on to the ssh port check
-                    break
-            if attempts >= max_attempts:
-                logger.warning(f'Timed out waiting for the service on {machine.address}:{devkit.http_port}')
-        else:
-            # NOTE: http_port may already be a non standard port through the mDNS properties
-            devkit.http_connectivity = self._check_port(machine.address, devkit.http_port)
-            if not devkit.http_connectivity:
-                if machine.address.startswith(GUEST_LAN_PATTERN):
-                    devkit.guest_lan = True
+        # NOTE: http_port may already be a non standard port through the mDNS properties
+        devkit.http_connectivity = self._check_port(machine.address, devkit.http_port)
 
         if devkit.http_connectivity:
             # Pull the properties from the service
@@ -567,6 +488,12 @@ class DevkitCommands:
     def enable_cef_debugging(self, *args):
         return self.executor.submit(self._enable_cef_debugging, *args)
 
+    def _run_game(self, *args):
+        return devkit_client.run_game(*args)
+
+    def run_game(self, *args):
+        return self.executor.submit(self._run_game, *args)
+
 class DevkitState(enum.Enum):
     devkit_init = enum.auto()
     devkit_registering = enum.auto()
@@ -614,6 +541,9 @@ class Devkit:
             self._http_port = self.zc_listener.port_for_service(self.service_name)
         else:
             self._http_port = port
+        # tracking of a masked state for the steam client service on device,
+        # so we can avoid situations where an error leaves the client in a disabled state as much as possible
+        self.client_is_masked = False
 
     # returns a tri-state as well
     @property
@@ -636,7 +566,7 @@ class Devkit:
 
     @property
     def full_name(self):
-        # Add the IP address when appropriate
+        # Even more verbose and human friendly name
         if self.service_name is not None:
             return '{} ({})'.format(self.service_name, self.zc_listener.address_for_service(self.service_name))
         return '{}:{}'.format(self.address, self._http_port)
@@ -653,6 +583,10 @@ class Devkit:
     @property
     def is_steamOS(self):
         return self.steamos_status.get('is_steamos', False)
+
+    @property
+    def is_deckard(self):
+        return self.steamos_status.get('is_deckard', False)
 
     @property
     def http_port(self):
@@ -687,10 +621,6 @@ class Devkit:
     @property
     def os_version(self):
         return self.steamos_status.get('os_version', None)
-
-    @property
-    def foxnet_connectivity(self):
-        return self.steamos_status.get('has_foxnet_connectivity', False)
 
     @property
     def user_password_is_set(self):
@@ -961,7 +891,9 @@ class ModalWait:
                     self._result = self.task_future.result()
                     if self.exit_on_success:
                         if len(self.signal_task_done.slots):
-                            logger.warning('WARNING: ModalWait: signal_task_done has active slots, but does not fire when exit_on_success is set')
+                            # This is spammy, we setup a signal_task_done signal to receive error notifications
+                            #logger.warning('WARNING: ModalWait: signal_task_done has active slots, but does not fire when exit_on_success is set')
+                            pass
                         self.signal_task_dismiss.emit()
                         return False
                 except Exception as e:
@@ -1022,6 +954,10 @@ class ModalWait:
                 # Press OK button, or hit escape/enter to dismiss once the task is complete
                 keyboard_state = sdl2.SDL_GetKeyboardState(None)
                 dismiss |= keyboard_state[sdl2.SDL_SCANCODE_ESCAPE] or keyboard_state[sdl2.SDL_SCANCODE_RETURN] or keyboard_state[sdl2.SDL_SCANCODE_KP_ENTER]
+
+                # Enables a late programmatic dismiss, allowing for a signal_task_done
+                dismiss |= ( self.exit_on_success and self._error is None )
+
                 if dismiss:
                     imgui.close_current_popup()
                     imgui.end_popup()
@@ -1116,10 +1052,6 @@ class DevkitsWindow(ToolWindow):
             self.devkits[devkit.name] = devkit
         # Save in case any changes were made by above loop
         self.settings.save_settings()
-        self._valve_setup()
-
-    def _valve_setup(self):
-        pass
 
     def __del__(self):
         if self.zc is not None:
@@ -1144,28 +1076,22 @@ class DevkitsWindow(ToolWindow):
             return None
         return devkit
 
-    def _set_steam_client(self, target_steam_client):
-        set_steam_client_future = self.devkit_commands.set_steam_client(
-            self.selected_devkit,
-            target_steam_client,
-            None,                   # no command
-            self.steam_client_args, # we have command line arguments instead
-            True,                   # wait
-            False,                  # gdbserver - default off here, use 'Title Upload' for the feature
-        )
-        self.modal_wait = ModalWait(
-            self.viewport,
-            self.toolbar,
-            f'Changing the Steam client config on {self.selected_devkit.name!r}',
-            set_steam_client_future,
-            exit_on_success=True,
-        )
-
     def on_steamos_status(self, devkit, **kwargs):
         # Let the next tick pull the latest arguments from the selected devkit again (hopefully, the one we got a status for)
         self.steam_client_args = None
 
-    def _valve_mode_draw(self, ljust):
+    def _terminate_terminal_process(self, p):
+        if p.poll() is not None:
+            return # already exited
+        if platform.system() == 'Windows':
+            # terminate would only kill powershell.exe and effectively leave the console up..
+            # https://stackoverflow.com/questions/1230669/subprocess-deleting-child-processes-in-windows
+            subprocess.call(['taskkill', '/F', '/T', '/PID', str(p.pid)])
+        else:
+            p.terminate()
+        p.wait()
+
+    def _on_shutdown_signal(self, **kwargs):
         pass
 
     def register_kit(self, kit):
@@ -1209,7 +1135,7 @@ class DevkitsWindow(ToolWindow):
             if self._selected_devkit_name != kit.name and kit.name == self.preferred_devkit_name:
                 self._selected_devkit_name = kit.name
                 emit = kit
-        if not emit is None:
+        if emit is not None:
             self.signal_selected_devkit.emit(kit=emit)
 
         if not visible:
@@ -1293,11 +1219,10 @@ class DevkitsWindow(ToolWindow):
                         self.register_kit(kit)
                     limited_connectivity = kit.limited_connectivity
                     # we check for this first thing in _identify, shouldn't be possible to come here without it anymore
-                    assert not limited_connectivity is None
+                    assert limited_connectivity is not None
                     if limited_connectivity:
                         if kit.guest_lan:
-                            imgui.same_line()
-                            imgui.text(GUEST_LAN_LIMITED_CONNECTIVITY)
+                            pass # Valve private build only
                         else:
                             running_sshd = True
                             if kit.http_connectivity:
@@ -1339,8 +1264,7 @@ class DevkitsWindow(ToolWindow):
                         imgui.text(f'WARNING: connectivity checks did not complete - ssh: {kit.ssh_connectivity!r} http: {kit.http_connectivity!r}')
                     elif limited_connectivity:
                         if kit.guest_lan:
-                            imgui.same_line()
-                            imgui.text(GUEST_LAN_LIMITED_CONNECTIVITY)
+                            pass # Valve private build only
                         else:
                             imgui.same_line()
                             ssh_status = 'open' if kit.ssh_connectivity else 'closed'
@@ -1398,6 +1322,7 @@ class DevkitsWindow(ToolWindow):
                         imgui.end()
                         return
                 counter += 1
+
             if self.selected_devkit is not None:
                 if self.selected_devkit.is_steamOS:
                     active_buttons = [
@@ -1427,102 +1352,48 @@ class DevkitsWindow(ToolWindow):
                 steamos_status = self.selected_devkit.steamos_status
                 assert steamos_status is not None
                 if self.selected_devkit.is_steamOS:
-                    # === gamescope / plasma session select ========================================
-                    ljust=24
-                    if self.valve_mode:
-                        self._valve_mode_draw(ljust)
-                    imgui.text(f'{"Set session":<{ljust}}:')
-                    imgui.same_line()
-                    imgui.push_item_width(25*CHARACTER_WIDTH)
-                    combo_options = steamos_status['session_options'].copy()
-                    session_status = steamos_status['session_status']
-                    try:
-                        session_status_index = steamos_status['session_options'].index(steamos_status['session_status'])
-                    except:
-                        combo_options.append(session_status)
-                        session_status_index = len(combo_options)-1
-                    clicked, selected_out = imgui.combo(
-                        '##Session',
-                        session_status_index,
-                        combo_options,
-                    )
-                    imgui.pop_item_width()
-                    if clicked:
-                        # apply immediately
-                        if selected_out < len(steamos_status['session_options']):
-                            apply_session = steamos_status['session_options'][selected_out]
-                            logger.info(f'apply {apply_session}')
-                            set_session_future = self.devkit_commands.set_session(
-                                self.selected_devkit,
-                                apply_session,
-                                True # wait
-                            )
-                            self.modal_wait = ModalWait(
-                                self.viewport,
-                                self.toolbar,
-                                f'Changing session on {self.selected_devkit.name!r}',
-                                set_session_future,
-                                exit_on_success=True,
-                            )
-    
-                    # === Steam client config ========================================================
-                    ljust=24
-                    imgui.text(f'{"Steam client":<{ljust}}:')
-                    imgui.same_line()
-                    imgui.push_item_width(30*CHARACTER_WIDTH)
-                    imgui.text(steamos_status['steam_status_description'])
-                    imgui.pop_item_width()
-                    imgui.text(f'{"Change to":<{ljust}}:')
-                    imgui.same_line()
-                    config_options = [
-                        ( 'OS client', 'SteamStatus.OS' ),
-                        ( 'OS client with command line', 'SteamStatus.OS_DEV' ),
-                    ]
-                    if steamos_status['has_side_loaded_client']:
-                        config_options.append( ( 'sideloaded client', 'SteamStatus.SIDE' ) )
-                    status_lookup = steamos_status['steam_status']
-                    if status_lookup == 'SteamStatus.VSCODE':
-                        status_lookup = 'SteamStatus.SIDE' # don't distinguish, just say 'sideloaded client'
-                    steam_config_index = 0
-                    try:
-                        steam_config_index = [ v[1] for v in config_options ].index(status_lookup)
-                    except:
-                        pass # unknown status, we'll just use 0
-                    clicked, selected_config_index = imgui.combo(
-                        '##ConfigSteam',
-                        steam_config_index,
-                        [ v[0] for v in config_options ],
-                    )
-                    if clicked:
-                        target_steam_client = config_options[selected_config_index][1]
-                        self._set_steam_client(target_steam_client)
-                    if status_lookup in ('SteamStatus.OS_DEV', 'SteamStatus.SIDE'):
-                        # Enable setting the command line from here, for both OS client and side-loaded client
-                        if self.steam_client_args is None:
-                            if 'steam_current_args' in steamos_status:
-                                self.steam_client_args = ' '.join(steamos_status['steam_current_args'])
-                            else:
-                                logger.warning('Current command line arguments for the Steam client not available, falling back to default arguments.')
-                                self.steam_client_args = ' '.join(steamos_status['steam_default_args'])
-                        imgui.text(f'{"Arguments":<{ljust}}:')
+                    if not self.selected_devkit.is_deckard:
+                        # === gamescope / plasma session select ========================================
+                        ljust=24
+                        imgui.dummy(0, 8)
+                        if self.valve_mode:
+                            self._valve_mode_draw(ljust)
+                        imgui.text(f'{"Set session":<{ljust}}:')
                         imgui.same_line()
-                        imgui.push_item_width(60*CHARACTER_WIDTH)
-                        changed, s = imgui.input_text('##CommandLine', self.steam_client_args, 1000)
+                        imgui.push_item_width(25*CHARACTER_WIDTH)
+                        combo_options = steamos_status['session_options'].copy()
+                        session_status = steamos_status['session_status']
+                        try:
+                            session_status_index = steamos_status['session_options'].index(steamos_status['session_status'])
+                        except Exception:
+                            combo_options.append(session_status)
+                            session_status_index = len(combo_options)-1
+                        clicked, selected_out = imgui.combo(
+                            '##Session',
+                            session_status_index,
+                            combo_options,
+                        )
                         imgui.pop_item_width()
-                        if changed:
-                            self.steam_client_args = s
-                        imgui.same_line()
-                        if imgui.button('Reset'):
-                            # Reset to the default arguments out of gamescope-session
-                            self.steam_client_args = ' '.join(steamos_status['steam_default_args'])
-                        current_args = ' '.join(steamos_status['steam_current_args'])
-                        dirty = self.steam_client_args != current_args
-                        if dirty:
-                            imgui.same_line()
-                            if imgui.button('Apply'):
-                                self._set_steam_client(status_lookup)
-                    imgui.separator()
-    
+                        if clicked:
+                            # apply immediately
+                            if selected_out < len(steamos_status['session_options']):
+                                apply_session = steamos_status['session_options'][selected_out]
+                                logger.info(f'apply {apply_session}')
+                                set_session_future = self.devkit_commands.set_session(
+                                    self.selected_devkit,
+                                    apply_session,
+                                    True # wait
+                                )
+                                self.modal_wait = ModalWait(
+                                    self.viewport,
+                                    self.toolbar,
+                                    f'Changing session on {self.selected_devkit.name!r}',
+                                    set_session_future,
+                                    exit_on_success=True,
+                                )
+
+                imgui.dummy(0, 8)
+
                 subtool_list = []
                 if self.selected_devkit.is_steamOS:
                     # subtools requiring some amount of device side support, which we only enable against the deck
@@ -1539,7 +1410,7 @@ class DevkitsWindow(ToolWindow):
                     self.controller_configs,
                     self.delete_title,
                 ]
-    
+
                 # sub tools do their own drawing in the devkits window and have their own trigger buttons
                 for subtool in subtool_list:
                     subtool.devkits_window_draw(self.selected_devkit)
@@ -1663,7 +1534,7 @@ class SubTool:
 
 
 class ListTitles(SubTool):
-    BUTTON_NAME = 'List Titles'
+    BUTTON_NAME = 'List Devkit Titles'
 
     def on_pressed(self, name, selected_devkit, **kwargs):
         if name != self.BUTTON_NAME:
@@ -1688,15 +1559,8 @@ class ListTitles(SubTool):
 
 class UpdateTitle(ToolWindow):
     BUTTON_NAME = 'Title Upload'
-    STEAM_DEFAULT_EXCLUDE_PATTERNS_V1 = '*.exe *.dll *.pdb Steam.AppBundle *.dylib.dSYM ios64 tvos64 ubuntu12_32/steam-runtime'
-    STEAM_DEFAULT_EXCLUDE_PATTERNS_V2 = '*.exe *.dll *.pdb Steam.AppBundle *.dylib.dSYM ios64 tvos64 ubuntu12_32/steam-runtime package* steamapp* workshop* android* appcache* depotcache* bin/cef dumps* logs* userdata*'
-    STEAM_DEFAULT_EXCLUDE_PATTERNS_V3 = '+_legacycompat/* +_steamclient*.dll +_GameOverlayRenderer64.dll *.exe *.dll *.pdb Steam.AppBundle *.dylib.dSYM ios64 tvos64 ubuntu12_32/steam-runtime package* steamapp* workshop* android* appcache* depotcache* bin/cef dumps* logs* userdata*'
-    STEAM_DEFAULT_EXCLUDE_PATTERNS_V4 = '+_legacycompat/* +_bin/d3ddriverquery64.exe +_steamclient*.dll +_GameOverlayRenderer64.dll *.exe *.dll *.pdb Steam.AppBundle *.dylib.dSYM ios64 tvos64 ubuntu12_32/steam-runtime package* steamapp* workshop* android* appcache* depotcache* bin/cef dumps* logs* userdata*'
-    STEAM_DEFAULT_EXCLUDE_PATTERNS = '+_legacycompat/* +_bin/d3ddriverquery64.exe +_steamclient*.dll +_GameOverlayRenderer64.dll libcef.so.dbg *.exe *.dll *.pdb Steam.AppBundle *.dylib.dSYM ios64 tvos64 ubuntu12_32/steam-runtime package* steamapp* workshop* android* appcache* depotcache* bin/cef dumps* logs* userdata*'
-    STEAM_DEFAULT_START_COMMAND_V1 = './steam.sh -steampal -steamos3'
-    STEAM_DEFAULT_START_COMMAND = './steam.sh -steamdeck -steamos3'
     SELECTED_CONFIG_LIST = 'UpdateTitleConfigs'
-    SELECTED_CONFIG_KEY = 'UpdateTitleSelectedConfig'
+    _SELECTED_CONFIG_KEY = 'UpdateTitleSelectedConfig'
 
     POSSIBLE_DEPS = [{"name":"DirectX", "items": [{"id": "directx", "name": "June 2010"}]},
                      {"name": "Visual C++ Redist", "items": [{"id": "vs2019", "name": "2019 (also includes 2017 & 2015)"},
@@ -1724,19 +1588,29 @@ class UpdateTitle(ToolWindow):
                                                  {"id": "physx913", "name": "9.13.1220"},
                                                  {"id": "physx914", "name": "9.14.0702"}]}]
 
-    def __init__(self, devkit_commands, devkits_window, settings, *args):
+    @property
+    def selected_config_key(self):
+        if self.is_sideload:
+            return f'ValveSideLoad.{self._SELECTED_CONFIG_KEY}'
+        return self._SELECTED_CONFIG_KEY
+
+    @property
+    def is_deckard(self):
+        return self.devkits_window.selected_devkit.is_deckard if self.devkits_window and self.devkits_window.selected_devkit else False
+
+    def __init__(self, devkit_commands, devkits_window, settings, is_sideload, client_api, *args):
         super(UpdateTitle, self).__init__(self.BUTTON_NAME, *args)
         self.devkit_commands = devkit_commands
         self.devkits_window = devkits_window
         self.settings = settings
+        self.is_sideload = is_sideload
+        self.client_api = client_api
+        self.client_api.signal_title_settings.connect(self.on_title_settings)
+        self.client_api.signal_build_success.connect(self.on_build_success)
         self.apply_default_settings()
         self.available_configs = self.settings.get(UpdateTitle.SELECTED_CONFIG_LIST, [])
-        forbbiden_steam_config_names = [ v for v in self.available_configs if v.lower() == 'steam' and v != 'steam' ]
-        if len(forbbiden_steam_config_names) > 0:
-            logger.error(f'only "steam" all-lowercase configs - skipping {forbbiden_steam_config_names}')
-            for v in forbbiden_steam_config_names:
-                self.available_configs.remove(v)
-        self.selected_config = self.settings.get(UpdateTitle.SELECTED_CONFIG_KEY, '')
+        # do not set directly outside of init, use _select_title
+        self.selected_config = self.settings.get(self.selected_config_key, '')
         self.restore_settings(self.selected_config)
         self.update_future = None
         self.modal_wait = None
@@ -1744,7 +1618,15 @@ class UpdateTitle(ToolWindow):
         # cancel signal emitted to the low level execution if we want to cancel the rsync transfer
         self.cancel_signal = signalslot.Signal()
 
-    def save_settings(self, prefix, dict):
+    def save_settings(self, gameid, dict):
+        if len(gameid) > 0:
+            if self.is_sideload:
+                prefix = f'ValveSideLoad.{gameid}.'
+            else:   
+                prefix = f'UpdateTitle.{gameid}.'
+        else:
+            # return the current settings with no decorations (APIHandler)
+            prefix = ''
         dict[f'{prefix}title_name'] = self.title_name
         dict[f'{prefix}local_folder'] = self.local_folder
         dict[f'{prefix}filter_mode'] = self.filter_mode
@@ -1752,67 +1634,56 @@ class UpdateTitle(ToolWindow):
         dict[f'{prefix}delete_remote_files'] = self.delete_remote_files
         dict[f'{prefix}skip_newer_files'] = self.skip_newer_files
         dict[f'{prefix}verify_checksums'] = self.verify_checksums
+        # devkit titles only
         dict[f'{prefix}start_command'] = self.start_command
+        # valve sideload
+        dict[f'{prefix}cmdline_args'] = self.cmdline_args
         dict[f'{prefix}restart_steam'] = self.restart_steam
-        dict[f'{prefix}steam_play'] = self.steam_play
         dict[f'{prefix}steam_play_debug'] = self.steam_play_debug
         dict[f'{prefix}steam_play_debug_wait'] = self.steam_play_debug_wait
         dict[f'{prefix}steam_play_debug_version'] = self.steam_play_debug_version
         dict[f'{prefix}auto_upload'] = self.auto_upload
+        dict[f'{prefix}auto_start'] = self.auto_start
         dict[f'{prefix}gdbserver'] = self.gdbserver
         dict[f'{prefix}dependencies'] = self.deps
+        dict[f'{prefix}sideload_cmdline_args_mode'] = self.sideload_cmdline_args_mode
+        dict[f'{prefix}sideload_filter_mode'] = self.sideload_filter_mode
+        dict[f'{prefix}selected_runtime'] = self.selected_runtime
 
     def restore_settings(self, gameid):
         if gameid is None or len(gameid) == 0:
             return
+        if self.is_sideload:
+            prefix = f'ValveSideLoad.{gameid}.'
+        else:
+            prefix = f'UpdateTitle.{gameid}.'
         try:
             # make the defaults match apply_default_settings
-            self.title_name = self.settings.get(f'UpdateTitle.{gameid}.title_name', '')
-            self.local_folder = self.settings.get(f'UpdateTitle.{gameid}.local_folder', '')
-            self.filter_mode = self.settings.get(f'UpdateTitle.{gameid}.filter_mode', 0)
+            self.title_name = self.settings.get(f'{prefix}title_name', '')
+            self.local_folder = self.settings.get(f'{prefix}local_folder', '')
+            self.filter_mode = self.settings.get(f'{prefix}filter_mode', 0)
             # this is a bit nasty, we have to copy the list when retrieving from the Settings object, otherwise it's the same pattern for all title configurations
-            self.filter_patterns = self.settings.get(f'UpdateTitle.{gameid}.filter_patterns', ['', '', '']).copy()
-            self.delete_remote_files = self.settings.get(f'UpdateTitle.{gameid}.delete_remote_files', False)
-            self.skip_newer_files = self.settings.get(f'UpdateTitle.{gameid}.skip_newer_files', False)
-            self.verify_checksums = self.settings.get(f'UpdateTitle.{gameid}.verify_checksums', False)
-            self.start_command = self.settings.get(f'UpdateTitle.{gameid}.start_command', '')
-            self.restart_steam = self.settings.get(f'UpdateTitle.{gameid}.restart_steam', False)
-            self.steam_play = self.settings.get(f'UpdateTitle.{gameid}.steam_play', False)
-            self.steam_play_debug = self.settings.get(f'UpdateTitle.{gameid}.steam_play_debug', False)
-            self.steam_play_debug_wait = self.settings.get(f'UpdateTitle.{gameid}.steam_play_debug_wait', False)
-            self.steam_play_debug_version = self.settings.get(f'UpdateTitle.{gameid}.steam_play_debug_version', '2019')
-            self.auto_upload = self.settings.get(f'UpdateTitle.{gameid}.auto_upload', False)
-            self.gdbserver = self.settings.get(f'UpdateTitle.{gameid}.gdbserver', False)
-            self.deps = self.settings.get(f'UpdateTitle.{gameid}.dependencies', {})
+            self.filter_patterns = self.settings.get(f'{prefix}filter_patterns', ['', '', '']).copy()
+            self.delete_remote_files = self.settings.get(f'{prefix}delete_remote_files', False)
+            self.skip_newer_files = self.settings.get(f'{prefix}skip_newer_files', False)
+            self.verify_checksums = self.settings.get(f'{prefix}verify_checksums', False)
+            self.start_command = self.settings.get(f'{prefix}start_command', '')
+            self.cmdline_args = self.settings.get(f'{prefix}cmdline_args', '')
+            self.sideload_cmdline_args_mode = self.settings.get(f'{prefix}sideload_cmdline_args_mode', 0)
+            self.sideload_filter_mode = self.settings.get(f'{prefix}sideload_filter_mode', 0)
+            # Shall only be True for sideload instances of UpdateTitle
+            self.restart_steam = self.settings.get(f'{prefix}restart_steam', True) if self.is_sideload else False
+            self.steam_play_debug = self.settings.get(f'{prefix}steam_play_debug', False)
+            self.steam_play_debug_wait = self.settings.get(f'{prefix}steam_play_debug_wait', False)
+            self.steam_play_debug_version = self.settings.get(f'{prefix}steam_play_debug_version', '2019')
+            self.auto_upload = self.settings.get(f'{prefix}auto_upload', False)
+            self.auto_start = self.settings.get(f'{prefix}auto_start', False)
+            self.gdbserver = self.settings.get(f'{prefix}gdbserver', False)
+            self.deps = self.settings.get(f'{prefix}dependencies', {})
+            self.selected_runtime = self.settings.get(f'{prefix}selected_runtime', int(devkit_client.RuntimeOptions.Unspecified))
         except Exception as e:
             # used to be a sort of valid code path, shouldn't happen anymore
             devkit_client.log_exception(e)
-
-        exclude_patterns = self.settings.get(f'UpdateTitle.{gameid}.exclude_patterns', '')
-        if len(exclude_patterns) > 0:
-            logger.info(f'Converting obsolete exclude_patterns setting for game {gameid} to the new filter settings')
-            self.filter_mode = 0
-            self.filter_patterns[0] = exclude_patterns
-            # one time: write back an empty string
-            self.settings[f'UpdateTitle.{gameid}.exclude_patterns'] = ''
-
-        if gameid == 'steam' and self.filter_mode == 0:
-            # transparently update the exclude filter pattern to the new version if it was set to the old default
-            if len(self.filter_patterns[0]) == 0 or self.filter_patterns[0] in (
-                self.STEAM_DEFAULT_EXCLUDE_PATTERNS_V1,
-                self.STEAM_DEFAULT_EXCLUDE_PATTERNS_V2,
-                self.STEAM_DEFAULT_EXCLUDE_PATTERNS_V3,
-                self.STEAM_DEFAULT_EXCLUDE_PATTERNS_V4,
-            ):
-                logger.info(f'Update default steam exclude pattern to latest version')
-                self.filter_patterns[0] = self.STEAM_DEFAULT_EXCLUDE_PATTERNS
-        if gameid == 'steam':
-            # transparently update the start command
-            if len(self.start_command) == 0 or self.start_command in (
-                self.STEAM_DEFAULT_START_COMMAND_V1,
-            ):
-                logger.info(f'Update default steam start command to latest version')
-                self.start_command = self.STEAM_DEFAULT_START_COMMAND
 
     def apply_default_settings(self):
         self.title_name = ''
@@ -1825,15 +1696,20 @@ class UpdateTitle(ToolWindow):
         self.skip_newer_files = False
         self.verify_checksums = False
         self.start_command = ''
+        self.cmdline_args = ''
         # This option only affects Steam sideloaded client uploads, which is a Valve only feature
-        self.restart_steam = True
-        self.steam_play = False
+        self.sideload_cmdline_args_mode = 0
+        self.sideload_filter_mode = 0
+        # Shall only be True for sideload instances of UpdateTitle
+        self.restart_steam = self.is_sideload
         self.steam_play_debug = False
         self.steam_play_debug_wait = False
         self.steam_play_debug_version = '2019'
         self.auto_upload = False
+        self.auto_start = False
         self.gdbserver = False
         self.deps = {}
+        self.selected_runtime = int(devkit_client.RuntimeOptions.Unspecified)
 
     def _select_title(self, gameid):
         if gameid is None:
@@ -1844,20 +1720,12 @@ class UpdateTitle(ToolWindow):
             # no change, not restoring settings
             return False
         self.selected_config = gameid
-        self.settings[UpdateTitle.SELECTED_CONFIG_KEY] = gameid
+        self.settings[self.selected_config_key] = gameid
         self.restore_settings(gameid)
         return True
 
-    def tick(self, visible):
-        (_, opened) = imgui.begin(self.BUTTON_NAME, True, imgui.WINDOW_NO_COLLAPSE)
-        if not opened:
-            self.visible = False
-            imgui.end()
-            return
-
-        imgui.columns(2)
-        imgui.set_column_width(0, 170)
-
+    def draw_title_select(self):
+        assert not self.is_sideload
         imgui.text('Load config:')
         imgui.next_column()
         selected_index = 0
@@ -1890,30 +1758,11 @@ class UpdateTitle(ToolWindow):
         changed, s = imgui.input_text('##Name', self.title_name, 1000)
         imgui.pop_item_width()
         if changed:
-            if s.lower() == 'steam':
-                # only all lowercase 'steam' is admissible - 'Steam' causes problems with the devkit scripts
-                s = 'steam'
             self.title_name = s
-            if self.title_name == 'steam':
-                # Set the default exclude pattern for steam
-                self.filter_patterns[0] = self.STEAM_DEFAULT_EXCLUDE_PATTERNS
-                self.start_command = self.STEAM_DEFAULT_START_COMMAND
-            else:
-                if self.filter_patterns[0] == self.STEAM_DEFAULT_EXCLUDE_PATTERNS:
-                    # Do not drag the Steam client exclude pattern into all title names that start with 'steam'
-                    self.filter_patterns[0] = ''
-                if self.start_command == self.STEAM_DEFAULT_START_COMMAND:
-                    # Do not drag the Steam client start command into all title names that start with 'steam'
-                    self.start_command = ''
         imgui.next_column()
-        imgui.text('Local Folder:')
-        imgui.next_column()
-        imgui.push_item_width(-1)
-        changed, s = imgui.input_text('##LocalFolder', self.local_folder, 1000)
-        imgui.pop_item_width()
-        if changed:
-            self.local_folder = s
-        imgui.next_column()
+        return save_config
+
+    def draw_title_filtering(self):
         imgui.text('Upload filtering:')
         imgui.next_column()
 
@@ -1934,78 +1783,70 @@ class UpdateTitle(ToolWindow):
             self.filter_patterns[self.filter_mode] = s
         imgui.next_column()
 
-        imgui.text('Clean upload:')
+    def draw_title_runtime(self):
+        imgui.text('Runtime:')
         imgui.next_column()
-        clicked, v = imgui.checkbox('Delete extraneous remote files', self.delete_remote_files)
-        if clicked:
-            self.delete_remote_files = v
-        imgui.same_line()
-        clicked, v = imgui.checkbox('Allow newer remote files', self.skip_newer_files)
-        if clicked:
-            self.skip_newer_files = v
-            if self.verify_checksums:
-                self.verify_checksums = False
-        imgui.same_line()
-        clicked, v = imgui.checkbox('Verify checksums', self.verify_checksums)
-        if clicked:
-            self.verify_checksums = v
-        if self.verify_checksums and self.skip_newer_files:
-            # do not allow both options at the same time, it would still skip newer files and that's confusing
-            self.skip_newer_files = False
-        imgui.next_column()
-        imgui.text('Start Command:')
-        imgui.next_column()
-        imgui.push_item_width(-1)
-        changed, s = imgui.input_text('##StartCommand', self.start_command, 1000)
-        imgui.next_column()
-        imgui.pop_item_width()
-        if changed:
-            self.start_command = s
 
-        if self.title_name.lower() != 'steam':
-            imgui.text('Steam Play:')
+        if not self.is_deckard:
+            runtime_options = list(devkit_client.RUNTIME_DESCRIPTIONS.values())[:int(devkit_client.RuntimeOptions.SLR3)+1]
+        else:
+            runtime_options = list(devkit_client.RUNTIME_DESCRIPTIONS.values())
+
+        try:
+            runtime_index = runtime_options.index(devkit_client.RUNTIME_DESCRIPTIONS[self.selected_runtime])
+        except Exception:
+            # observed happening when selected_devkit changes from under the user's feet
+            runtime_index = 0
+        clicked, selected_index = imgui.combo(
+            '##Runtime',
+            runtime_index,
+            runtime_options
+        )
+        imgui.next_column()
+        if clicked:
+            self.selected_runtime = selected_index
+
+        if self.selected_runtime == devkit_client.RuntimeOptions.SteamPlay and not self.is_deckard:
             imgui.next_column()
-            clicked, v = imgui.checkbox('This title requires Steam Play', self.steam_play)
+
+# runtime dependencies for the title: off until the Steam side is ready for support
+#            if imgui.button('Set dependencies'):
+#                imgui.open_popup('Set dependencies')
+#
+#            if imgui.begin_popup_modal('Set dependencies')[0]:
+#                imgui.columns(2)
+#                imgui.set_column_width(0,170)
+#                imgui.text('Common redistributables')
+#                imgui.next_column()
+#                for dep in UpdateTitle.POSSIBLE_DEPS:
+#                    imgui.next_column()
+#                    imgui.text(dep["name"])
+#                    for depitem in dep["items"]:
+#                        depclicked, depchecked = imgui.checkbox(depitem["name"], depitem["id"] in self.deps)
+#
+#                        if depclicked:
+#                            if depchecked:
+#                                self.deps[depitem["id"]] = True
+#                            else:
+#                                del self.deps[depitem["id"]]
+#
+#                dismiss = imgui.button('OK')
+#
+#                # Press OK button, or hit escape/enter to dismiss once the task is complete
+#                keyboard_state = sdl2.SDL_GetKeyboardState(None)
+#                dismiss |= keyboard_state[sdl2.SDL_SCANCODE_ESCAPE] or keyboard_state[sdl2.SDL_SCANCODE_RETURN] or keyboard_state[sdl2.SDL_SCANCODE_KP_ENTER]
+#                if dismiss:
+#                    imgui.close_current_popup()
+#                imgui.end_popup()
+
             imgui.next_column()
-            if clicked:
-                self.steam_play = v
+            imgui.text('Steam Play debug:')
+            imgui.next_column()
 
-            if self.steam_play:
+            if platform.system() != 'Windows':
+                imgui.text('Remote debugging is supported on Windows systems only.')
                 imgui.next_column()
-
-                # keeping this off until the Steam side is ready for support
-                #if imgui.button('Set dependencies'):
-                #    imgui.open_popup('Set dependencies')
-
-                if imgui.begin_popup_modal('Set dependencies')[0]:
-                    imgui.columns(2)
-                    imgui.set_column_width(0,170)
-                    imgui.text('Common redistributables')
-                    imgui.next_column()
-                    for dep in UpdateTitle.POSSIBLE_DEPS:
-                        imgui.next_column()
-                        imgui.text(dep["name"])
-                        for depitem in dep["items"]:
-                            depclicked, depchecked = imgui.checkbox(depitem["name"], depitem["id"] in self.deps)
-
-                            if depclicked:
-                                if depchecked:
-                                    self.deps[depitem["id"]] = True
-                                else:
-                                    del self.deps[depitem["id"]]
- 
-                    dismiss = imgui.button('OK')
-
-                    # Press OK button, or hit escape/enter to dismiss once the task is complete
-                    keyboard_state = sdl2.SDL_GetKeyboardState(None)
-                    dismiss |= keyboard_state[sdl2.SDL_SCANCODE_ESCAPE] or keyboard_state[sdl2.SDL_SCANCODE_RETURN] or keyboard_state[sdl2.SDL_SCANCODE_KP_ENTER]
-                    if dismiss:
-                        imgui.close_current_popup()
-                    imgui.end_popup()
-
-                imgui.next_column()
-                imgui.text('Steam Play debug:')
-                imgui.next_column()
+            else:
                 clicked, v = imgui.checkbox('Start Visual Studio C++ debugger service on launch', self.steam_play_debug != SteamPlayDebug.Disabled)
                 imgui.next_column()
                 if clicked:
@@ -2031,7 +1872,7 @@ class UpdateTitle(ToolWindow):
                         version_options = [ str(dbg.year) for dbg in remote_debuggers ]
                         try:
                             version_index = version_options.index(self.steam_play_debug_version)
-                        except:
+                        except Exception:
                             logger.warning(f'Invalid remote debug tool version {self.steam_play_debug_version}, resetting')
                             version_index = 0
                             self.steam_play_debug_version = version_options[0]
@@ -2043,22 +1884,78 @@ class UpdateTitle(ToolWindow):
                         if clicked:
                             self.steam_play_debug_version = version_options[selected_index]
                         imgui.next_column()
-        else:
-            self.steam_play = False
 
-        if self.devkits_window.selected_devkit.is_steamOS and self.title_name.lower() == 'steam':
-            imgui.text('Restart:')
-            imgui.next_column()
-            clicked, v = imgui.checkbox('Restart Steam sideloaded client on upload', self.restart_steam)
-            imgui.next_column()
-            if clicked:
-                self.restart_steam = v
-            imgui.text('gdbserver:')
-            imgui.next_column()
-            clicked, v = imgui.checkbox('Use gdbserver', self.gdbserver)
-            imgui.next_column()
-            if clicked:
-                self.gdbserver = v
+    def draw_title_start_command(self):
+        assert not self.is_sideload
+        imgui.text('Start Command:')
+        imgui.next_column()
+        imgui.push_item_width(-1)
+        changed, s = imgui.input_text('##StartCommand', self.start_command, 1000)
+        imgui.next_column()
+        imgui.pop_item_width()
+        if changed:
+            self.start_command = s
+
+    def tick(self, visible):
+        (_, opened) = imgui.begin(self.BUTTON_NAME, True, imgui.WINDOW_NO_COLLAPSE)
+        if not opened:
+            self.visible = False
+            imgui.end()
+            return
+
+        imgui.columns(2)
+        imgui.set_column_width(0, 170)
+        
+        if self.is_sideload:
+            save_config = self.draw_sideload_select()
+        else:
+            save_config = self.draw_title_select()
+
+        imgui.text('Local Folder:')
+        imgui.next_column()
+        imgui.push_item_width(-1)
+        changed, s = imgui.input_text('##LocalFolder', self.local_folder, 1000)
+        imgui.pop_item_width()
+        if changed:
+            self.local_folder = s
+        imgui.next_column()
+        
+        if self.is_sideload:
+            self.draw_sideload_filtering()
+        else:
+            self.draw_title_filtering()
+
+        imgui.text('Clean upload:')
+        imgui.next_column()
+        clicked, v = imgui.checkbox('Delete extraneous remote files', self.delete_remote_files)
+        if clicked:
+            self.delete_remote_files = v
+        imgui.same_line()
+        clicked, v = imgui.checkbox('Allow newer remote files', self.skip_newer_files)
+        if clicked:
+            self.skip_newer_files = v
+            if self.verify_checksums:
+                self.verify_checksums = False
+        imgui.same_line()
+        clicked, v = imgui.checkbox('Verify checksums', self.verify_checksums)
+        if clicked:
+            self.verify_checksums = v
+        if self.verify_checksums and self.skip_newer_files:
+            # do not allow both options at the same time, it would still skip newer files and that's confusing
+            self.skip_newer_files = False
+        imgui.next_column()
+
+        if self.is_sideload:
+            self.draw_sideload_cmdline_args()
+        else:
+            self.draw_title_start_command()
+
+        # sideload doesn't use Steam Play
+        if not self.is_sideload:
+            self.draw_title_runtime()
+
+        if self.is_sideload:
+            self.draw_sideload_settings()
 
         imgui.text('Auto upload:')
         imgui.next_column()
@@ -2068,9 +1965,25 @@ class UpdateTitle(ToolWindow):
             self.auto_upload = v
             save_config = True
 
+        if self.is_sideload:
+            # for title uploads only
+            self.auto_start = False
+        else:
+            imgui.text('Auto start:')
+            imgui.next_column()
+            clicked, v = imgui.checkbox('Auto start upon successful upload', self.auto_start)
+            imgui.next_column()
+            if clicked:
+                self.auto_start = v
+                save_config = True
+
         imgui.columns(1)
 
         do_upload = imgui.button('Upload')
+        do_start = False
+        if not self.is_sideload:
+            imgui.same_line()
+            do_start = imgui.button('Start')
 
         if save_config or do_upload:
             if re.fullmatch(GAMEID_ALLOWED_PATTERN, self.title_name) is None:
@@ -2086,12 +1999,19 @@ class UpdateTitle(ToolWindow):
                 do_upload = False
             else:
                 logger.info(f'Saving config for {self.title_name!r}')
-                self.save_settings(f'UpdateTitle.{self.title_name}.', self.settings)
-                if not self.title_name in self.available_configs:
+                self.save_settings(self.title_name, self.settings)
+                skip = False
+                if not self.is_sideload:
+                    if self.title_name.lower() in ValveSideLoad.SIDELOAD_GAMEIDS:
+                        # Reproduction and fix for this has been elusive but I run into it on the regular
+                        # Write a late-catch fix attempt for now
+                        logger.error(f'Unexpected: non sideload UpdateTitle trying to save a config for {self.title_name}')
+                        skip = True
+                if not skip and self.title_name not in self.available_configs:
                     self.available_configs.append(self.title_name)
                     self.available_configs = sorted(self.available_configs)
                     self.settings[UpdateTitle.SELECTED_CONFIG_LIST] = self.available_configs
-                    self.settings[UpdateTitle.SELECTED_CONFIG_KEY] = self.title_name
+                    self.settings[self.selected_config_key] = self.title_name
                 # This is an important enough operation, force a flush to disk
                 self.settings.save_settings()
 
@@ -2099,6 +2019,9 @@ class UpdateTitle(ToolWindow):
 
         if do_upload:
             self.do_upload()
+
+        if do_start:
+            self.do_start()
 
         if self.modal_wait is None:
             return
@@ -2115,6 +2038,11 @@ class UpdateTitle(ToolWindow):
         self.cancel_signal.emit()
 
     def on_upload_done(self, **kwargs):
+        devkit = self.devkits_window.selected_devkit
+        if devkit and devkit.client_is_masked:
+            logger.warning(f'The Steam client may have been left masked and disabled on {devkit.name}. Forcing a session reload.')
+            self.devkit_commands.restart_session(devkit)
+
         e = self.modal_wait.error
         if e is not None and str(e).find('Please install app id 480') >= 0:
             # user is trying to deploy the Steamworks SDK sample app,
@@ -2136,6 +2064,14 @@ class UpdateTitle(ToolWindow):
             set_480_message()
             self.modal_wait.signal_task_done.connect(set_480_message)
 
+        if self.auto_start:
+            # spins up a new modal wait, which will auto-close
+            self.do_start()
+            return
+
+        # setting this late triggers the modal to close still
+        self.modal_wait.exit_on_success = True
+
     def do_upload(self):
         if not os.path.isdir(self.local_folder):
             failed_future = concurrent.futures.Future()
@@ -2149,7 +2085,17 @@ class UpdateTitle(ToolWindow):
             return
         # build the rsync command line args for filtering upload content
         filter_args = []
-        filter_tokens = shlex.split(self.filter_patterns[self.filter_mode])
+        filter_tokens = '' # silence lexer
+        if not self.is_sideload or self.sideload_filter_mode != 0:
+            # title upload, or sideload with custom filter
+            filter_tokens = shlex.split(self.filter_patterns[self.filter_mode])
+        else:
+            # sideload with default filter
+            assert self.filter_mode == 0
+            if self.selected_config == ValveSideLoad.SIDELOAD_GAMEIDS[0]:
+                filter_tokens = shlex.split(ValveSideLoad.STEAM_DEFAULT_EXCLUDE_PATTERNS)
+            elif self.selected_config == ValveSideLoad.SIDELOAD_GAMEIDS[1]:
+                filter_tokens = shlex.split(ValveSideLoad.STEAMDECKARD_DEFAULT_EXCLUDE_PATTERNS)
         if self.filter_mode == 0:
             # a set of exclude patterns, this was the only implementation originally
             for token in filter_tokens:
@@ -2168,13 +2114,27 @@ class UpdateTitle(ToolWindow):
             # this allows for more custom options, such as --copy-links etc.
             filter_args += filter_tokens
         steam_play_debug_enum = SteamPlayDebug.Disabled
-        if self.steam_play and self.steam_play_debug:
+        if self.selected_runtime == devkit_client.RuntimeOptions.SteamPlay and self.steam_play_debug:
             steam_play_debug_enum = SteamPlayDebug.Wait if self.steam_play_debug_wait else SteamPlayDebug.Start
+        args_or_cmdline = None
+        if self.is_sideload:
+            # sideload uses cmdline_args
+            if self.sideload_cmdline_args_mode == 0:
+                # sideload with default arguments
+                if self.selected_config == ValveSideLoad.SIDELOAD_GAMEIDS[0]:
+                    args_or_cmdline = [ValveSideLoad.STEAM_DEFAULT_CMDLINE_ARGS]
+                elif self.selected_config == ValveSideLoad.SIDELOAD_GAMEIDS[1]:
+                    args_or_cmdline = [ValveSideLoad.STEAMDECKARD_DEFAULT_CMDLINE_ARGS]
+            else:
+                args_or_cmdline = [self.cmdline_args]
+        else:
+            # devkit title uploads use start_command
+            args_or_cmdline = [self.start_command]
         self.update_future = self.devkit_commands.update_game(
             self.devkits_window.selected_devkit,
             self.restart_steam,
             self.gdbserver,
-            self.steam_play,
+            self.selected_runtime,
             steam_play_debug_enum,
             self.steam_play_debug_version,
             self.title_name,
@@ -2182,7 +2142,7 @@ class UpdateTitle(ToolWindow):
             self.delete_remote_files,
             self.skip_newer_files,
             self.verify_checksums,
-            [self.start_command],
+            args_or_cmdline,
             filter_args,
             self.deps,
             self.cancel_signal
@@ -2196,45 +2156,55 @@ class UpdateTitle(ToolWindow):
                 self.devkits_window.selected_devkit.name
             ),
             self.update_future,
-            exit_on_success=True,
+            # we want on_upload_done to run, even for success!
+            exit_on_success=False,
             cancel_signal=True,
             )
         self.modal_wait.cancel_signal.connect(self.on_ui_cancel_upload)
         self.modal_wait.signal_task_done.connect(self.on_upload_done)
         self.toolbar.focus_console()
 
-    def on_build_success(self, name):
-        auto_upload_pref = f'UpdateTitle.{name}.auto_upload'
+    def do_start(self):
+        selected_devkit = self.devkits_window.selected_devkit
+        task_future = self.devkit_commands.run_game(
+            selected_devkit,
+            self.title_name,
+        )
+        self.modal_wait = ModalWait(
+            self.viewport,
+            self.toolbar,
+            f'Starting {self.title_name} on {selected_devkit.name}',
+            task_future,
+            exit_on_success=True,
+        )
+
+    def on_title_settings(self, **kwargs):
+        d = {}
+        self.save_settings('', d)
+        return d
+
+    def on_build_success(self, name, **kwargs):
+        settings_prefix = 'UpdateTitle'
+        auto_upload_pref = f'{settings_prefix}.{name}.auto_upload'
         if auto_upload_pref not in self.settings:
+            # Exception message is a little misleading, could just be we have no saved setting
             raise Exception(f'No such title: {name}')
         if self.devkits_window.selected_devkit is None:
             raise Exception('No devkit selected')
-        if not self.settings.get(f'UpdateTitle.{name}.auto_upload', False):
+        if not self.settings.get(f'{settings_prefix}.{name}.auto_upload', False):
             # title is not configured to do uploads
-            logger.info(f'Received a build success notification for {name!r}. Auto upload is not enabled, stopping.')
-            return
-        if name == 'steam':
-            client_config = self.devkits_window.selected_devkit.steam_configuration
-            if client_config != 'SteamConfig.SIDE':
-                # Valve developers found it confusing that the side-loaded client would be refreshed
-                # and switched over to if the kit is running the OS client
-                # In order to avoid creating confusion the other way though, about builds getting done but no uploads happening,
-                # let's abuse the modal system and pop an obnoxious message
-                failed_future = concurrent.futures.Future()
-                failed_future.set_exception(Exception(f'Received a build success notification for {name!r}, but the device is not configured to run a sideloaded Steam client ({client_config}), stopping.'))
-                self.modal_wait = ModalWait(
-                    self.viewport,
-                    self.toolbar,
-                    'Build success notifications',
-                    failed_future,
-                )
-                return
+            logger.info(f'Received a build success notification for {name!r}, but auto upload is not enabled, stopping.')
+            return # signal handled, but no upload
         # bring to the foreground if needed, in case some other title was selected
         self._select_title(name)
         # we save title settings before doing a normal manual upload, follow the same pattern here
-        self.save_settings(f'UpdateTitle.{self.title_name}.', self.settings)
+        self.save_settings(self.title_name, self.settings)
         self.do_upload()
+        return True # signal handled, upload done
 
+# stub - not supported in this version, but we want a SIDELOAD_GAMEIDS to keep the patching out simple
+class ValveSideLoad:
+    SIDELOAD_GAMEIDS = devkit_client.SIDELOAD_GAMEIDS
 
 class RefreshStatus:
     BUTTON_NAME = 'Refresh Status'
@@ -2430,13 +2400,13 @@ class Screenshot(SubTool):
     MODE_KEY = 'Screenshot.mode'
 
     def setup(self):
-        if not self.FOLDER_KEY in self.settings:
+        if self.FOLDER_KEY not in self.settings:
             self.settings[self.FOLDER_KEY] = str(pathlib.Path(os.path.expanduser('~/Pictures')))
-        if not self.FILENAME_KEY in self.settings:
+        if self.FILENAME_KEY not in self.settings:
             self.settings[self.FILENAME_KEY] = ''
-        if not self.TIMESTAMP_KEY in self.settings:
+        if self.TIMESTAMP_KEY not in self.settings:
             self.settings[self.TIMESTAMP_KEY] = True
-        if not self.MODE_KEY in self.settings:
+        if self.MODE_KEY not in self.settings:
             self.settings[self.MODE_KEY] = 1
         super(Screenshot, self).setup()
 
@@ -2463,21 +2433,22 @@ class Screenshot(SubTool):
         if clicked:
             self.settings[self.TIMESTAMP_KEY] = v
 
-        imgui.same_line()
-        mode_choices = [
-            'baseplane only',
-            'all real layers',
-            'full composition',
-            'screen buffer'
-            ]
-        imgui.push_item_width(16*CHARACTER_WIDTH)
-        clicked, selected_index = imgui.combo(
-            '##ScreenshotMode', self.settings[self.MODE_KEY] - 1, mode_choices
-        )
-        imgui.pop_item_width()
-        if clicked:
-            self.settings[self.MODE_KEY] = selected_index + 1
-        xprop = self.settings[self.MODE_KEY]
+        if not selected_devkit.is_deckard:
+            imgui.same_line()
+            mode_choices = [
+                'baseplane only',
+                'all real layers',
+                'full composition',
+                'screen buffer'
+                ]
+            imgui.push_item_width(16*CHARACTER_WIDTH)
+            clicked, selected_index = imgui.combo(
+                '##ScreenshotMode', self.settings[self.MODE_KEY] - 1, mode_choices
+            )
+            imgui.pop_item_width()
+            if clicked:
+                self.settings[self.MODE_KEY] = selected_index + 1
+            xprop = self.settings[self.MODE_KEY]
 
         imgui.same_line()
         # gross - plz halp with layout
@@ -2504,7 +2475,7 @@ class PerfOverlay(SubTool):
 
     def setup(self):
         super(PerfOverlay, self).setup()
-        if not self.FOLDER_KEY in self.settings:
+        if self.FOLDER_KEY not in self.settings:
             self.settings[self.FOLDER_KEY] = str(pathlib.Path(os.path.expanduser('~/.devkit-client-gui/perf_logs')))
         # tri-states
         self.draw_perf_overlay = None
@@ -2536,7 +2507,7 @@ class PerfOverlay(SubTool):
             self.modal_wait = ModalWait(
                 self.viewport,
                 self.toolbar,
-                f'Change performance overlay drawing',
+                'Change performance overlay drawing',
                 cmd_future,
                 exit_on_success=True,
             )
@@ -2553,7 +2524,7 @@ class PerfOverlay(SubTool):
                     self.modal_wait = ModalWait(
                         self.viewport,
                         self.toolbar,
-                        f'Downloading performance data',
+                        'Downloading performance data',
                         download_logs_future,
                         exit_on_success=True,
                     )
@@ -2561,7 +2532,7 @@ class PerfOverlay(SubTool):
                 self.modal_wait = ModalWait(
                     self.viewport,
                     self.toolbar,
-                    f'Turn off perf logging',
+                    'Turn off perf logging',
                     stop_log_future,
                     exit_on_success=True,
                 )
@@ -2577,9 +2548,9 @@ class GPUTrace(SubTool):
     GPUVIS_KEY = 'GPUTrace.gpuvis_path.3'
 
     def setup(self):
-        if not self.FILEPATH_KEY in self.settings:
+        if self.FILEPATH_KEY not in self.settings:
             self.settings[self.FILEPATH_KEY] = str(pathlib.Path(os.path.expanduser('~/Downloads/gpu-trace.zip')))
-        if not self.LAUNCH_KEY in self.settings:
+        if self.LAUNCH_KEY not in self.settings:
             self.settings[self.LAUNCH_KEY] = True
         self.refresh_gpuvis_path()
         super(GPUTrace, self).setup()
@@ -2656,11 +2627,11 @@ class RGPCapture(SubTool):
     RGP_KEY = 'RGPCapture.RGP_path'
 
     def setup(self):
-        if not self.FOLDER_KEY in self.settings:
+        if self.FOLDER_KEY not in self.settings:
             self.settings[self.FOLDER_KEY] = str(pathlib.Path(os.path.expanduser('~/Downloads/RGP')))
-        if not self.LAUNCH_KEY in self.settings:
+        if self.LAUNCH_KEY not in self.settings:
             self.settings[self.LAUNCH_KEY] = True
-        if not self.RGP_KEY in self.settings:
+        if self.RGP_KEY not in self.settings:
             rgp_bin = 'RadeonGPUProfiler.exe' if platform.system() == 'Windows' else 'RadeonGPUProfiler'
             rgp_path = shutil.which(rgp_bin)
             if rgp_path is None:
@@ -2709,7 +2680,7 @@ class RenderDocCapture(SubTool):
     RDOC_KEY = 'RenderDocCapture.RenderDoc_path'
 
     def setup(self):
-        if not self.RDOC_KEY in self.settings:
+        if self.RDOC_KEY not in self.settings:
             rdoc_bin = 'C:\\Program Files\\RenderDoc\\qrenderdoc.exe' if platform.system() == 'Windows' else 'qrenderdoc'
             rdoc_path = shutil.which(rdoc_bin)
             if rdoc_path is None:
@@ -2778,9 +2749,9 @@ class ProtonLogs(SubTool):
     WINEDEBUG_KEY = 'ProtonLogs.WINEDEBUG'
 
     def setup(self):
-        if not self.FOLDER_KEY in self.settings:
+        if self.FOLDER_KEY not in self.settings:
             self.settings[self.FOLDER_KEY] = str(pathlib.Path(os.path.expanduser('~/Downloads/ProtonLogs')))
-        if not self.WINEDEBUG_KEY in self.settings:
+        if self.WINEDEBUG_KEY not in self.settings:
             self.settings[self.WINEDEBUG_KEY] = ''
         super(ProtonLogs, self).setup()
         # TODO: initialize this better?
@@ -2935,11 +2906,11 @@ class DeleteTitle(SubTool):
 
     def setup(self):
         super(DeleteTitle, self).setup()
-        if not self.GAMEID_KEY in self.settings:
+        if self.GAMEID_KEY not in self.settings:
             self.settings[self.GAMEID_KEY] = ''
-        if not self.DELETE_ALL_KEY in self.settings:
+        if self.DELETE_ALL_KEY not in self.settings:
             self.settings[self.DELETE_ALL_KEY] = False
-        if not self.RESET_STEAM_KEY in self.settings:
+        if self.RESET_STEAM_KEY not in self.settings:
             self.settings[self.RESET_STEAM_KEY] = False
 
     def devkits_window_draw(self, selected_devkit):
@@ -2995,7 +2966,7 @@ class DeleteTitle(SubTool):
 
 class RestartSession(SubTool):
     '''Restart the session on the selected device.'''
-    BUTTON_NAME = 'Restart Steam'
+    BUTTON_NAME = 'Reload Session'
 
     def on_pressed(self, name, selected_devkit, **kwargs):
         if name != self.BUTTON_NAME:
@@ -3020,7 +2991,7 @@ class BrowseFiles(SubTool):
         self.modal_wait = ModalWait(
             self.viewport,
             self.toolbar,
-            f'Starting FileZilla',
+            'Starting FileZilla',
             spawn_future,
             exit_on_success=True,
         )
@@ -3331,8 +3302,7 @@ class APIHandler(http.server.BaseHTTPRequestHandler):
             self._respond({'key_path':key_path})
             return
         if self.path == '/title_settings':
-            d = {}
-            client_api.update_title.save_settings('', d)
+            d = client_api.signal_title_settings.emit()
             self._respond(d)
             return
         self.send_error(http.HTTPStatus.NOT_FOUND)
@@ -3348,7 +3318,7 @@ class APIHandler(http.server.BaseHTTPRequestHandler):
             try:
                 if (event['type'] == 'build' and event['status'] == 'success'):
                     name = event['name']
-            except:
+            except Exception:
                 pass
             if name is None:
                 msg = f'malformed event: {event!r}'
@@ -3356,7 +3326,7 @@ class APIHandler(http.server.BaseHTTPRequestHandler):
                 self.send_error(http.HTTPStatus.BAD_REQUEST, msg)
                 return
             try:
-                client_api.update_title.on_build_success(name)
+                client_api.signal_build_success.emit(name=name)
             except Exception as e:
                 msg = f'processing failed: {e!r}'
                 logger.error(msg)
@@ -3373,10 +3343,11 @@ class ClientAPI(threading.Thread):
     HOST = '127.0.0.1'
     PORT = 32010
 
-    def __init__(self, devkits_window, update_title):
+    def __init__(self, devkits_window):
         super(ClientAPI, self).__init__(daemon=True)
         self.devkits_window = devkits_window
-        self.update_title = update_title
+        self.signal_title_settings = signalslot.Signal()
+        self.signal_build_success = signalslot.Signal()
 
     def setup(self):
         self.start()
@@ -3460,8 +3431,6 @@ def main():
     if conf.verbose != 'DEBUG':
         logging.getLogger('paramiko').setLevel(logging.WARNING)
 
-    devkit_client.proxy.disable_proxy()
-
     shutdown_signal = signalslot.Signal()
 
     if conf.disable_popen_capture:
@@ -3535,19 +3504,19 @@ def main():
 
     devkits_window.signal_selected_devkit.connect(perf_overlay.on_selected_devkit)
 
+    client_api = ClientAPI(devkits_window)
+    client_api.setup()
+
     console_window = ConsoleWindow(conf, console_handler, settings, viewport, toolbar)
     console_window.setup()
     refresh_status = RefreshStatus(devkit_commands, devkits_window, viewport, toolbar)
     refresh_status.setup()
-    update_title = UpdateTitle(devkit_commands, devkits_window, settings, viewport, toolbar)
+    update_title = UpdateTitle(devkit_commands, devkits_window, settings, False, client_api, viewport, toolbar)
     update_title.setup()
     view_steam_logs = DeviceLogs(devkit_commands, devkits_window, settings, viewport, toolbar)
     view_steam_logs.setup()
     remote_shell = RemoteShell(devkit_commands, devkits_window, toolbar)
     remote_shell.setup()
-
-    client_api = ClientAPI(devkits_window, update_title)
-    client_api.setup()
 
     viewport.main()
     shutdown_signal.emit()

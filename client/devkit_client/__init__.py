@@ -57,6 +57,7 @@ import re
 import threading
 import appdirs
 import datetime
+import collections
 
 if platform.system() == 'Windows':
     import winreg
@@ -72,11 +73,40 @@ try:
 except:
     __version__ = '<undefined>'
 
+# Reserved names for the sideload system
+SIDELOAD_GAMEIDS = [ 'steam', 'steamdeckard'] #, 'steamvrdeckard' ]
+
 # Must match Steam client ESteamPlayDebug
 class SteamPlayDebug(enum.IntEnum):
     Disabled = 0
     Start = 1
     Wait = 2
+
+# Note: ID values get stored in settings
+class RuntimeOptions(enum.IntEnum):
+    Unspecified = 0
+    SteamPlay = 1
+    SLR1 = 2
+    SLR3 = 3
+    Android = 4
+    SLR3_arm64 = 5
+
+RUNTIME_DESCRIPTIONS = collections.OrderedDict([
+    (RuntimeOptions.Unspecified, "Not specified"),
+    (RuntimeOptions.SteamPlay, "Steam Play (Proton)"),
+    (RuntimeOptions.SLR1, "Steam Linux Runtime 1.0 (scout)"),
+    (RuntimeOptions.SLR3, "Steam Linux Runtime 3.0 (sniper)"),
+    (RuntimeOptions.Android, "Android"),
+    (RuntimeOptions.SLR3_arm64, "Steam Linux Runtime 3.0 ARM64 (sniper)")
+])
+
+RUNTIME_ALIASES = {
+    RuntimeOptions.SteamPlay: 'proton-stable',
+    RuntimeOptions.SLR1: 'SteamLinuxRuntime',
+    RuntimeOptions.SLR3: 'SteamLinuxRuntime_sniper',
+    RuntimeOptions.Android: 'fauxdroid',
+    RuntimeOptions.SLR3_arm64: 'SteamLinuxRuntime_sniper-arm64',
+}
 
 STEAMOS_DEVKIT_SERVICE = "_steamos-devkit._tcp"
 LOCAL_DOMAIN = "local"
@@ -324,7 +354,7 @@ def parse_settings_arguments(jsonobject, args):
 
         jsonobject['settings'][pair[0]] = json.loads(pair[1])
 
-    for value in getattr(args, 'set', []):
+    for value in getattr(args, 'set_keyval', []):
         logger.info("set used, adding given settings")
         pair = value.split('=', 1)
         if len(pair) != 2:
@@ -413,9 +443,12 @@ class ServiceListener:
         get_service_delay = time.perf_counter_ns() - get_service_delay
         logger.debug(f'zeroconf.get_service_info: {int(get_service_delay/1000)}ms')
         if info:
-            logger.info(
-                "  Address is %s:%d",
-                socket.inet_ntoa(info.addresses[0]), info.port)
+            if len(info.addresses) > 0:
+                logger.info(
+                    "  Address is %s:%d",
+                    socket.inet_ntoa(info.addresses[0]), info.port)
+            else:
+                logger.info('No IPv4 address published for %s', service_name)
             logger.debug(
                 "  Weight is %d, Priority is %d",
                 info.weight, info.priority)
@@ -440,13 +473,16 @@ class ServiceListener:
                 self.devkit_events.put(('add', service_name))
 
     def address_for_service(self, name):
-        if not name in self.devkits:
+        if name not in self.devkits:
             return None
         info = self.devkits[name]
+        if (len(info.addresses) <= 0):
+            logger.warning(f'DNS-SD instance {name} did not publish an IP address yet. {info!r}')
+            return None
         return socket.inet_ntoa(info.addresses[0])
 
     def port_for_service(self, name):
-        if not name in self.devkits:
+        if name not in self.devkits:
             return DEFAULT_DEVKIT_SERVICE_HTTP
         info = self.devkits[name]
         return info.port
@@ -633,7 +669,8 @@ class DevkitClient(object):
             ipaddress,
             username=username,
             pkey=key,
-            timeout=REQUEST_TIMEOUT
+            timeout=REQUEST_TIMEOUT,
+            look_for_keys=False
             )
 
         stdin, stdout, stderr = ssh.exec_command(command)
@@ -724,6 +761,8 @@ class DevkitClient(object):
         cmd = [
             self.rsync,
             "-av",
+            # TODO: parse this out of the output and signal it to the UI for progress
+            #"--info=progress2",
             "--chmod=Du=rwx,Dgo=rx,Fu=rwx,Fog=rx",
             "-e", rsh_cmd,
         ]
@@ -892,14 +931,15 @@ def resolve_machine(name, devkit1=(), login=None, need_login=True,
         logger.debug('Requesting /properties.json')
         request = urllib.request.Request(f'http://{machine.address}:{machine.http_port}/properties.json')
         try:
-            result = urllib.request.urlopen(
+            response = urllib.request.urlopen(
                 request,
                 timeout=REQUEST_TIMEOUT
                 )
         except socket.error as e:
             pass
         else:
-            json_object = json.load(result)
+            json_object = json.load(response)
+            response.close()
             logger.debug('-> %r', json_object)
 
             if 'settings' in json_object:
@@ -921,7 +961,7 @@ def resolve_machine(name, devkit1=(), login=None, need_login=True,
         logger.debug('Requesting /login-name')
         request = urllib.request.Request(f'http://{machine.address}:{machine.http_port}/login-name')
         try:
-            result = urllib.request.urlopen(
+            response = urllib.request.urlopen(
                 request,
                 timeout=REQUEST_TIMEOUT
                 )
@@ -937,7 +977,8 @@ def resolve_machine(name, devkit1=(), login=None, need_login=True,
                 "Unable to connect to devkit on that address. "
                 "Check the devkit is running: %s", e)
         else:
-            machine.login = result.read().decode('utf-8', 'strict').strip()
+            machine.login = response.read().decode('utf-8', 'strict').strip()
+            response.close()
 
     return machine
 
@@ -972,12 +1013,14 @@ def register(args):
         headers={'Content-Type': 'text/plain'},
         method='POST'
         )
-    return urllib.request.urlopen(
+    response = urllib.request.urlopen(
         request,
         # If there is a prompt in the Steam client, this may take a while
         timeout=30
         )
-
+    ret = response.read().decode('utf-8', 'strict').strip()
+    response.close()
+    return ret
 
 def read_game_details(machine, gamename):
     game_folder = os.path.join(
@@ -1048,7 +1091,10 @@ def new_or_ensure_game(args):
     (ssh, client, machine) = _open_ssh_for_args_all(args)
 
     gameid = args.name
-    (out_text, _, _) = _simple_ssh(ssh, f'python3 ~/devkit-utils/steamos-prepare-upload --gameid {gameid}', check_status=True)
+    cmd = f'python3 ~/devkit-utils/steamos-prepare-upload --gameid {gameid}'
+    if not args.restart_steam:
+        cmd += ' --restart-steam 0'
+    (out_text, _, _) = _simple_ssh(ssh, cmd, check_status=True)
     #logger.debug(f'steamos-prepare-upload: {out_text}')
     json_output = json.loads(out_text)
 
@@ -1152,7 +1198,7 @@ def new_or_ensure_game(args):
 
     parse_settings_arguments(jsonobject, args)
 
-    if gameid.lower() != 'steam':
+    if gameid not in SIDELOAD_GAMEIDS:
         # the parameter generation is too convoluted for flat command line arguments, so we just pass a json blob
         (out_text, _, _) = _simple_ssh(ssh, f'python3 ~/devkit-utils/steam-client-create-shortcut --parms {shlex.quote(json.dumps(jsonobject))}', check_status=True)
         #logger.debug(f'steam-client-create-shortcut: {out_text}')
@@ -1187,32 +1233,6 @@ def new_or_ensure_game(args):
 
     return True
 
-
-def set_steam_client(args):
-    # Supported incoming args.name values:
-    # None, 'default' or 'SteamStatus.OS': reset to the default OS client
-    # 'SteamStatus.OS_DEV': setup the default OS client in 'dev mode'
-    # 'steam' or 'SteamStatus.SIDE': setup the sideloaded Steam client
-    if args.name is None or args.name == 'default':
-        args.name = 'SteamStatus.OS'
-    elif args.name == 'steam':
-        args.name = 'SteamStatus.SIDE'
-    logger.info(
-        "Setting the steam client for the main session to %r on machine %r",
-        args.name,
-        args.machine
-    )
-    command = f'python3 ~/devkit-utils/steamos-set-steam-client --client {args.name}'
-    if args.command is not None:
-        command += f' --command {shlex.quote(args.command)}'
-    if args.args is not None:
-        command += f' --args {shlex.quote(args.args)}'
-    if args.gdbserver:
-        command += ' --gdbserver'
-    ssh = _open_ssh_for_args(args)
-    (_, _, exit_status) = _simple_ssh(ssh, command)
-    if exit_status != 0:
-        raise Exception('Failed to set steam client, please see status window.')
 
 def sync_logs(args):
     client = DevkitClient()
@@ -1416,7 +1436,8 @@ def _open_ssh_for_args_all(args, machine=None):
         machine.address,
         username=machine.login,
         pkey=key,
-        timeout=REQUEST_TIMEOUT
+        timeout=REQUEST_TIMEOUT,
+        look_for_keys=False
     )
     return (ssh, client, machine)
 
@@ -1545,10 +1566,68 @@ def config_steam_wrapper_flags(devkit, enable, disable):
 
 def restart_session(args):
     ssh = _open_ssh_for_args(args)
-    (_, _, exit_status) = _simple_ssh(ssh, RESTART_SESSION, check_status=True)
+    # FIXME: unify session management between SteamOS and Steam Frame
+    if args.is_deckard:
+        (_, _, exit_status) = _simple_ssh(ssh, 'systemctl --user unmask steam ; systemctl --user restart steam')
+    else:
+        _simple_ssh(ssh, RESTART_SESSION, check_status=True)
 
 
 def screenshot(args):
+    if args.is_deckard:
+        ssh = _open_ssh_for_args(args)
+        # we do not set filename and timestamp options on the script, we manage those ourselves
+        cmd = ['python3', '~/devkit-utils/deckard-capture', '--json']
+
+        (out_text, _, exit_status) = _simple_ssh(ssh, ' '.join(cmd))
+        if exit_status != 0:
+            try:
+                result = json.loads(out_text)
+                error_msg = result.get('error', out_text)
+            except json.JSONDecodeError:
+                error_msg = out_text
+            raise Exception(f'Steam Frame capture failed: {error_msg}')
+
+        try:
+            result = json.loads(out_text)
+            if not result.get('success', False):
+                raise Exception(f'Steam Frame capture failed: {result.get("error", "Unknown error")}')
+        except json.JSONDecodeError:
+            raise Exception('Failed to parse deckard-capture output')
+
+        remote_path = result.get('output')
+        remote_filename = pathlib.PurePosixPath(remote_path).parts[-1]
+        if args.folder is None or len(args.folder) == 0:
+            logger.warning(f'Screenshot folder is not set - forcing to {os.getcwd()}')
+            args.folder = os.getcwd()
+        if args.filename is None or len(args.filename) == 0:
+            args.filename = remote_filename
+        suffix = pathlib.Path(remote_filename).suffix
+        filename = str(pathlib.Path(args.filename).with_suffix(''))
+        if args.do_timestamp:
+            timestamp = '-' + datetime.datetime.now().strftime('%Y%m%d%H%M%S')
+            local_path = str(pathlib.Path(args.folder, filename + timestamp)) + suffix
+        else:
+            local_path = str(pathlib.Path(args.folder, filename)) + suffix
+        if os.path.exists(local_path):
+            # do not overwrite ..
+            suffix = pathlib.Path(local_path).suffix
+            base = local_path[:-len(suffix)]
+            i = 0
+            while True:
+                test_path = f'{base}_{i:03}{suffix}'
+                if not os.path.exists(test_path):
+                    local_path = test_path
+                    break
+                i += 1
+        os.makedirs(os.path.dirname(local_path), exist_ok=True)
+        sftp = ssh.open_sftp()
+        sftp.get(remote_path, local_path)
+        logger.info(f'Downloaded to {local_path}')
+        _simple_ssh(ssh, f'rm "{remote_path}"', silent=True)
+
+        return f'Screenshot saved to {local_path}'
+
     ssh = _open_ssh_for_args(args)
     # gamescope takes a screenshot asynchronously - we have to wait after signaling
     # wipe any existing screenshot first:
@@ -1756,3 +1835,7 @@ def set_renderdoc_replay(devkit, enable):
 def enable_cef_debugging(devkit):
     ssh = _open_ssh_for_args(ResolveMachineArgs(devkit))
     _simple_ssh(ssh, 'touch ~/.steam/steam/.cef-enable-remote-debugging')
+
+def run_game(devkit, gameid):
+    ssh = _open_ssh_for_args(ResolveMachineArgs(devkit))
+    _simple_ssh(ssh, f'python3 ~/devkit-utils/steam-devkit-rpc run-game gameid={gameid}', check_status=True)

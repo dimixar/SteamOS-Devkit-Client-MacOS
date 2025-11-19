@@ -32,8 +32,11 @@ class CapturedPopenFactory:
         s.connect(self.on_shutdown_signal)
 
     def _thread_read(self, f):
-        for l in f.readlines():
-            logger.info(l.strip('\n'))
+        try:
+            for l in f.readlines():
+                logger.info(l.strip('\n'))
+        except ValueError as _:
+            logger.info('Child process stdout read error in CapturedPopenFactory thread, likely due to EOF.')
         self.fds.remove(f)
 
     def Popen(self, cmd, cwd=None, creationflags=0):

@@ -6,6 +6,7 @@
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/client/devkit-gui.py",
+            "args": ["--verbose", "--valve"],
             "console": "integratedTerminal",
             "justMyCode": false
         }

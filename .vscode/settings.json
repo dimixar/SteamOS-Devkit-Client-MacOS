@@ -4,5 +4,7 @@
     },
     "[linux]": {
         "python.defaultInterpreterPath": "${env:VIRTUAL_ENV}/python"
-    }
+    },
+    "python-envs.defaultEnvManager": "ms-python.python:system",
+    "python-envs.pythonProjects": []
 }
