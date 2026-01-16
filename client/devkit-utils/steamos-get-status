@@ -10,6 +10,7 @@ import argparse
 import json
 import shlex
 import datetime
+import pathlib
 
 logging.basicConfig(format='%(message)s', level=logging.DEBUG)
 logger = logging.getLogger(__name__)
@@ -160,10 +161,12 @@ def osclient_branch(is_deckard):
 def osclient_version(conf):
     '''Which version is the Steam 'OS client'?'''
     if conf.is_deckard:
-        try:
-            return open(os.path.expanduser('~/.steam/steam/linuxarm64/builddate.txt'),'rt').read()
-        except:  # noqa: E722
-            return 'Unknown - no builddate.txt'
+        # old Steam client was using linuxarm64/, which is now reserved for the SDK binaries
+        for folder in ('linuxarm64', 'steamrtarm64'):
+            fn = os.path.expanduser(f'~/.steam/steam/{folder}/builddate.txt')
+            if os.path.exists(fn):
+                return open(fn, 'rt').read()
+        return 'Unknown - no builddate.txt'
     beta_path = os.path.expanduser('~/.steam/steam/package/beta')
     if not os.path.exists(beta_path):
         logger.warning(f'not found: {beta_path}')
@@ -251,8 +254,14 @@ def steam_launch_flags():
     if not os.path.isdir(env_folder):
         return ret
     for fn in os.listdir(env_folder):
+        # NOTE: this expects 'filename is the key, file content is the value' setup,
+        # but it looks like there's a gfx.txt on Deckard that is a key=value with comments format, which we don't support
         ret[fn] = open(os.path.join(env_folder, fn), 'rt').read().strip('\n')
     return ret
+
+def renderdoc_replay_server_running():
+    ret = subprocess.run(['pgrep', '-x', 'renderdoccmd'], capture_output=True)
+    return ret.returncode == 0
 
 
 if __name__ == '__main__':
@@ -269,29 +278,10 @@ if __name__ == '__main__':
     os_info = get_os_info()
     assert os_info is not None
     conf.is_deckard = os_info.get('VARIANT_ID', None) == 'vr'
-    # Expecting this to be stable across SteamOS, whitelabel 'Holo' etc.
-    is_steamos = os_info.get('ID', None) == 'steamos' or conf.is_deckard
     os_name = os_info.get('PRETTY_NAME', None)
     os_version = os_info.get('BUILD_ID', None)
 
     _steam_launch_flags = steam_launch_flags()
-
-    if not is_steamos:
-        # the rest of this script pulls status info that is very specific to Holo
-        if conf.json:
-            ret = {
-                'is_steamos': is_steamos,
-                'os_name': os_name,
-                'os_version': os_version,
-                'os_info': os_info,
-                'steam_launch_flags': _steam_launch_flags,
-            }
-            json.dump(ret, sys.stdout, sort_keys=True, indent=4)
-        else:
-            logger.info(f'OS                     : {os_name}')
-            logger.info(f'OS version             : {os_version}')
-            logger.info(f"Steam launch flags     : {_steam_launch_flags}")
-        sys.exit(0)
 
     if not conf.is_deckard:
         # this bit of cargo cult is Steam Deck only
@@ -333,9 +323,11 @@ if __name__ == '__main__':
 
     _user_password_is_set = user_password_is_set()
 
+    _renderdoc_replay_server_running = renderdoc_replay_server_running()
+    _renderdoc_layer_enabled = _steam_launch_flags.get('ENABLE_VULKAN_RENDERDOC_CAPTURE', '0') == '1'
+
     if conf.json:
         ret = {
-            'is_steamos': is_steamos,
             'is_deckard': conf.is_deckard,
             'os_name': os_name,
             'os_version': os_version,
@@ -353,19 +345,23 @@ if __name__ == '__main__':
             'steam_current_args': steam_process_get_args(),
             'user_password_is_set': _user_password_is_set,
             'steam_launch_flags': _steam_launch_flags,
+            'renderdoc_replay_server_running': _renderdoc_replay_server_running,
+            'renderdoc_layer_enabled': _renderdoc_layer_enabled,
         }
         json.dump(ret, sys.stdout, sort_keys=True, indent=4)
     else:
-        logger.info(f'OS                     : {os_name}')
-        logger.info(f'OS version             : {os_version}')
-        logger.info(f'Session mode is        : {session_status}')
-        logger.info(f'Steam client status    : {steam_status_description}')
-        logger.info(f'Steam client args      : {steam_process_get_args()!r}')
-        logger.info(f"Steam CEF debug        : {'enabled' if cef_debugging_enabled else 'disabled'}")
-        logger.info(f'Steam client config    : {steam_configuration.description}')
-        logger.info(f'Steam OS client branch : {osclient_branch}')
-        logger.info(f'Steam OS client version: {osclient_version}')
-        logger.info(f"Sideloaded client      : {'available' if has_side_loaded_client else 'not installed'}")
-        logger.info(f'OS client arguments    : {steam_default_args(conf)!r}')
-        logger.info(f"User password is set   : {'yes' if _user_password_is_set else 'no'}")
-        logger.info(f"Steam launch flags     : {_steam_launch_flags}")
+        logger.info(f'OS                       : {os_name}')
+        logger.info(f'OS version               : {os_version}')
+        logger.info(f'Session mode is          : {session_status}')
+        logger.info(f'Steam client status      : {steam_status_description}')
+        logger.info(f'Steam client args        : {steam_process_get_args()!r}')
+        logger.info(f"Steam CEF debug          : {'enabled' if cef_debugging_enabled else 'disabled'}")
+        logger.info(f'Steam client config      : {steam_configuration.description}')
+        logger.info(f'Steam OS client branch   : {osclient_branch}')
+        logger.info(f'Steam OS client version  : {osclient_version}')
+        logger.info(f"Sideloaded client        : {'available' if has_side_loaded_client else 'not installed'}")
+        logger.info(f'OS client arguments      : {steam_default_args(conf)!r}')
+        logger.info(f"User password is set     : {'yes' if _user_password_is_set else 'no'}")
+        logger.info(f"Steam launch flags       : {_steam_launch_flags}")
+        logger.info(f"RenderDoc layer enabled  : {'yes' if _renderdoc_layer_enabled else 'no'}")
+        logger.info(f"RenderDoc replay running : {'yes' if _renderdoc_replay_server_running else 'no'}")

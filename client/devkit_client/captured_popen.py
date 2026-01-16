@@ -1,16 +1,18 @@
 import logging
 import subprocess
 import threading
+import select
 
 logger = logging.getLogger(__name__)
 
 # Even on Linux the stderr/stdout of child processes is often silenced or not accessible,
 # this enables a capture of the combined stderr/stdout output to the status window, via the logging facilities
 # similar to Popen.communicate, but with threads
-class CapturedPopenFactory:
+class LinuxCapturedPopenFactory:
     def __init__(self):
         self._enabled = True
         self.fds = []
+        self.threads = []
 
     @property
     def enabled(self):
@@ -24,33 +26,39 @@ class CapturedPopenFactory:
         # Closing when we exit since we won't be polling anymore, to avoid blocking if the pipes fill up
         if len(self.fds) == 0:
             return
-        logger.info(f'CapturedPopenFactory closing {len(self.fds)} child process output streams.')
+        logger.info(f'LinuxCapturedPopenFactory closing {len(self.fds)} child process output streams.')
         for f in self.fds:
             f.close()
+        self.fds = []
 
     def set_shutdown_signal(self, s):
         s.connect(self.on_shutdown_signal)
 
     def _thread_read(self, f):
         try:
-            for l in f.readlines():
-                logger.info(l.strip('\n'))
+            while True:
+                ready, _, _ = select.select([f], [], [], 1.0)
+
+                if ready:
+                    l = f.readline()
+                    if not l:  # EOF
+                        break
+                    logger.info(l.strip('\n'))
         except ValueError as _:
             logger.info('Child process stdout read error in CapturedPopenFactory thread, likely due to EOF.')
-        self.fds.remove(f)
+        finally:
+            self.fds.remove(f)
 
-    def Popen(self, cmd, cwd=None, creationflags=0):
+    def Popen(self, cmd, cwd=None):
         if not self.enabled:
             return subprocess.Popen(
                 cmd,
                 cwd=cwd,
-                creationflags=creationflags,
             )
 
         p = subprocess.Popen(
             cmd,
             cwd=cwd,
-            creationflags=creationflags,
             text=True,
             bufsize=1,
             stdin=subprocess.DEVNULL,
@@ -58,5 +66,6 @@ class CapturedPopenFactory:
             stderr=subprocess.STDOUT,
         )
         self.fds.append(p.stdout)
-        threading.Thread(target=self._thread_read, args=(p.stdout, ), daemon=True).start()
+        t = threading.Thread(target=self._thread_read, args=(p.stdout, ), daemon=True).start()
+        self.threads.append(t)
         return p

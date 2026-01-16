@@ -28,33 +28,62 @@
 
 import sys
 import os
+import tomllib
 from cx_Freeze import setup, Executable
 
 assert sys.platform == 'win32'
 
+# Map from PyPI package names to Python module names
+# Only needed when they differ
 module_map = {
-    'PySDL2': 'sdl2',
+    'pywin32': 'win32api',
+    'pysdl2': 'sdl2',
     'pysdl2-dll': 'sdl2dll',
-    'PyOpenGL': 'OpenGL',
-    'PyNaCl': 'nacl',
-    'imgui[sdl2]': 'imgui',
+    'pyopengl': 'OpenGL',
+    'pynacl': 'nacl',
+    'netifaces-plus': 'netifaces',
+    'cx-freeze': None, # skip
 }
 
-# explicitly include all top level modules, extracted from requirements.txt
-# it's likely they don't all need to be explicitly listed, but this protects us from missing dependencies a little
-# hand rolled parser is fragile, but if you are going to touch requirements.txt you better know what you're doing anyway
+# Parse pyproject.toml to get dependencies
+with open('pyproject.toml', 'rb') as f:
+    pyproject = tomllib.load(f)
+
 modules = []
-for req in open('requirements.txt').readlines():
-    if req[0] == '#':
-        continue
-    # those platform specific packages are all support packages that do not need to be bundled
-    if req.find('sys_platform') != -1:
-        continue
-    req = req.strip('\n').split(' ')[0]
-    if req in module_map:
-        modules.append(module_map[req])
+for dep in pyproject['project']['dependencies']:
+    # Skip platform-specific packages (Windows-only packages like cx-freeze, pywin32)
+    if 'sys_platform' in dep:
+        # Check if this is a Windows-specific package
+        # Handle both single and double quotes, with flexible whitespace
+        import re
+        if re.search(r"sys_platform\s*==\s*['\"]win32['\"]", dep):
+            # Extract package name before the semicolon (platform condition)
+            pkg = dep.split(';')[0].strip()
+        else:
+            # Skip non-Windows platform packages (e.g., linux-only packages)
+            continue
     else:
-        modules.append(req)
+        pkg = dep
+
+    # Handle git dependencies (e.g., imgui)
+    if '@' in pkg and 'git+' in pkg:
+        # Extract package name from "pkgname[extras] @ git+url"
+        pkg = pkg.split('@')[0].strip()
+
+    # Remove version constraints and extras
+    pkg = pkg.split('[')[0].split('>')[0].split('<')[0].split('=')[0].split('!')[0].strip()
+
+    # Skip comment lines or empty strings
+    if not pkg or pkg.startswith('#'):
+        continue
+
+    # Apply module name mapping
+    if pkg in module_map:
+        module_name = module_map[pkg]
+        if module_name is not None:
+            modules.append(module_name)
+    else:
+        modules.append(pkg)
 
 print(f'modules: {modules!r}')
 
@@ -66,7 +95,8 @@ build_exe_options = {
     'include_msvcr': True,
 }
 
-base = 'Win32GUI'
+# cx_Freeze 8.x uses 'gui' instead of 'Win32GUI'
+base = 'gui'
 
 setup(
     name='steamos-devkit',

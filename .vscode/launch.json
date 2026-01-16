@@ -8,7 +8,17 @@
             "program": "${workspaceFolder}/client/devkit-gui.py",
             "args": ["--verbose", "--valve"],
             "console": "integratedTerminal",
-            "justMyCode": false
+            "justMyCode": false,
+        },
+        {
+            "name": "Python: Prepare Public Source",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/patches/prepare-public-source.py",
+            "args": ["--output", "devkit-public.tar.gz"],
+            "cwd": "${workspaceFolder}",
+            "console": "integratedTerminal",
+            "justMyCode": false,
         }
     ]
 }

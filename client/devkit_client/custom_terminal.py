@@ -5,8 +5,8 @@ import subprocess
 logger = logging.getLogger(__name__)
 
 # Support the use of conemu or cmder on Windows
-# glue between config settings and the low level run_in_terminal logic
-class CustomTerminal:
+# glue between config settings and the low level run_in_tethered_terminal logic
+class WinCustomTerminal:
     TERM_KEY = 'CustomTerminal.Term'
     STYLE_KEY = 'CustomTerminal.Style' # 0: disabled, 1: conemu, 2: cmder
 

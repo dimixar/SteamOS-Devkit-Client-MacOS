@@ -1,10 +1,9 @@
 {
-    "[windows]": {
-        "python.defaultInterpreterPath": "${workspaceFolder}/Scripts/python.exe"
-    },
-    "[linux]": {
-        "python.defaultInterpreterPath": "${env:VIRTUAL_ENV}/python"
-    },
+    "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python3",
     "python-envs.defaultEnvManager": "ms-python.python:system",
-    "python-envs.pythonProjects": []
+    "python-envs.pythonProjects": [],
+    "files.autoSave": "afterDelay",
+    "files.autoSaveDelay": 1000,
+    "files.refactoring.autoSave": true,
+    "files.useExperimentalFileWatcher": true
 }

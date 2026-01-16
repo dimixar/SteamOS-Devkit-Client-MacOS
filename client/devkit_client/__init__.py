@@ -82,7 +82,7 @@ class SteamPlayDebug(enum.IntEnum):
     Start = 1
     Wait = 2
 
-# Note: ID values get stored in settings
+# Note: ID values get stored in settings - don't shuffle
 class RuntimeOptions(enum.IntEnum):
     Unspecified = 0
     SteamPlay = 1
@@ -90,10 +90,12 @@ class RuntimeOptions(enum.IntEnum):
     SLR3 = 3
     Android = 4
     SLR3_arm64 = 5
+    Proton_Experimental = 6
 
 RUNTIME_DESCRIPTIONS = collections.OrderedDict([
     (RuntimeOptions.Unspecified, "Not specified"),
-    (RuntimeOptions.SteamPlay, "Steam Play (Proton)"),
+    (RuntimeOptions.SteamPlay, "Proton Stable"),
+    (RuntimeOptions.Proton_Experimental, "Proton Experimental"),
     (RuntimeOptions.SLR1, "Steam Linux Runtime 1.0 (scout)"),
     (RuntimeOptions.SLR3, "Steam Linux Runtime 3.0 (sniper)"),
     (RuntimeOptions.Android, "Android"),
@@ -106,6 +108,7 @@ RUNTIME_ALIASES = {
     RuntimeOptions.SLR3: 'SteamLinuxRuntime_sniper',
     RuntimeOptions.Android: 'fauxdroid',
     RuntimeOptions.SLR3_arm64: 'SteamLinuxRuntime_sniper-arm64',
+    RuntimeOptions.Proton_Experimental: 'proton-experimental',
 }
 
 STEAMOS_DEVKIT_SERVICE = "_steamos-devkit._tcp"
@@ -153,8 +156,8 @@ g_remote_debuggers = None
 g_external_tools = None
 g_lock = threading.Lock()
 
-g_captured_popen_factory = captured_popen.CapturedPopenFactory()
-g_custom_terminal = custom_terminal.CustomTerminal()
+g_linux_captured_popen_factory = captured_popen.LinuxCapturedPopenFactory()
+g_win_custom_terminal = custom_terminal.WinCustomTerminal()
 
 g_zeroconf_listener = None
 
@@ -374,6 +377,25 @@ def log_exception(e):
     lines = [l.strip('\n') for l in traceback.format_exception(type(e), e, e.__traceback__)]
     for l in lines:
         logger.error(l)
+
+
+# NOTE: On Windows, when running under the VSCode debugger the spawned processes still exit when the devkit tool exits.
+# I suspect this is caused by the debug setup intercepting the Popen and preventing the reparenting.
+def spawn_detached(cmd, cwd=None):
+    if platform.system() == 'Windows':
+        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        kwargs = { 'creationflags': creationflags }
+    else:
+        kwargs = { 'start_new_session': True }
+
+    logger.debug(f'Spawning detached process: {" ".join(cmd)}')
+    subprocess.Popen(
+        args = cmd,
+        cwd = cwd,
+        stdin = subprocess.DEVNULL,
+        stdout = subprocess.DEVNULL,
+        stderr = subprocess.DEVNULL,
+        **kwargs) # pyright: ignore[reportCallIssue]
 
 
 def stream_byte_copy_thread(source, dest):
@@ -1295,14 +1317,14 @@ def remote_shell(args, remote_commands=None):
     if remote_commands is not None:
         assert type(remote_commands) is list
         ssh_command += remote_commands
-    return run_in_terminal(ssh_command)
+    return run_in_tethered_terminal(ssh_command)
 
 # Returns the child process
-def run_in_terminal(commands):
+def run_in_tethered_terminal(commands):
     cwd = os.getcwd()
-    creationflags=0
     if platform.system() == 'Windows':
-        p = g_custom_terminal.Popen(commands)
+        creationflags = 0
+        p = g_win_custom_terminal.Popen(commands)
         if p is not None:
             return p
 
@@ -1345,8 +1367,8 @@ Start-Sleep -Seconds 3
                 if not os.path.exists(powershell_path):
                     raise Exception('Could not locate powershell.exe. shutil.which failed, not at default location.')
             commands = [powershell_path, '-ExecutionPolicy', 'Bypass', batch.name]
-        # ensures we get a separate console when running out of a shell with pipenv
-        creationflags=subprocess.CREATE_NEW_CONSOLE
+        # ensures we get a separate console when running unpackaged
+        creationflags = subprocess.CREATE_NEW_CONSOLE
         # we cannot use captured output here, we'd actually capture the shell stdout and break the terminal
         logger.info(f'Run in terminal, cwd {cwd!r}: {" ".join(commands)}')
         p = subprocess.Popen(
@@ -1372,10 +1394,9 @@ Start-Sleep -Seconds 3
     if not matched:
         raise Exception('Could not find a suitable terminal to run command!')
     logger.info(f'Run in terminal, cwd {cwd!r}: {" ".join(commands)}')
-    p = g_captured_popen_factory.Popen(
+    p = g_linux_captured_popen_factory.Popen(
         commands,
         cwd,
-        creationflags
     )
     return p
 
@@ -1455,13 +1476,18 @@ def _open_ssh_for_args(args):
 
 def _obtain_trace(ssh, sftp, args):
     local_trace_file = args.local_filename
+    os.makedirs(os.path.dirname(local_trace_file), exist_ok=True)
     # technically unsecure .. we obtain a unique temp file, delete it and let the gpu-trace service write it out again (tm)
-    out_text, _, _ = _simple_ssh(ssh, f'mktemp -p /tmp XXXXXXXXX-gpu-trace.zip', silent=True, check_status=True)
+    out_text, _, _ = _simple_ssh(ssh, 'mktemp -p /tmp XXXXXXXXX-trace.zip', silent=True, check_status=True)
     remote_trace_file = out_text.strip('\n')
     _simple_ssh(ssh, f'rm {remote_trace_file}', silent=True, check_status=True)
 
     capture_cmd = f'gpu-trace --capture --no-gpuvis -o {remote_trace_file}'
     _, err_text, exit_status = _simple_ssh(ssh, capture_cmd)
+
+    # On Steam Deck gpu-trace is installed by default, but not yet on Steam Frame
+    if exit_status != 0 and err_text.find('gpu-trace: command not found') != -1:
+        raise Exception(f'gpu-trace not found - install the gpu-trace package and reboot!\n{err_text}')
 
     if exit_status != 0 or err_text.find('Failed to capture trace') != -1:
         # recognize this error, tell the daemon to start tracing
@@ -1469,6 +1495,8 @@ def _obtain_trace(ssh, sftp, args):
         logger.info('start tracing and try again')
         start_cmd = 'gpu-trace --start'
         _simple_ssh(ssh, start_cmd)
+        logger.info('sleep and let buffers fill up')
+        time.sleep(5)
         # issue again
         _, err_text, exit_status = _simple_ssh(ssh, capture_cmd)
 
@@ -1495,7 +1523,7 @@ def gpu_trace(args):
             raise Exception(f'Invalid GPU Vis path - does not exist: {args.gpuvis_path}')
         gpuvis_cmd = [args.gpuvis_path, local_trace_file]
         logger.info(' '.join(gpuvis_cmd))
-        g_captured_popen_factory.Popen(gpuvis_cmd)
+        spawn_detached(gpuvis_cmd)
 
 
 def rgp_capture(args):
@@ -1519,7 +1547,7 @@ def rgp_capture(args):
             break
         time.sleep(.1)
     if exit_status != 0:
-        raise Exception('Timeout waiting for capture file. Have you enabled RGP capture in the Steam client, are you running a Vulkan title?')
+        raise Exception('Timeout waiting for capture file. Vulkan titles only. Check "Enable Graphics Profiling" in Developer settings on the device.')
     remote_path = out_text.split('\n')[0]
     remote_filename = pathlib.PurePosixPath(remote_path).parts[-1]
 
@@ -1547,7 +1575,7 @@ def rgp_capture(args):
         if not os.path.exists(args.rgp_path):
             raise Exception(f'Invalid Radeon GPU Profiler path - does not exist: {args.rgp_path}')
         profiler_cmd = [args.rgp_path, local_path]
-        g_captured_popen_factory.Popen(profiler_cmd)
+        spawn_detached(profiler_cmd)
 
 
 def config_steam_wrapper_flags(devkit, enable, disable):
@@ -1741,6 +1769,7 @@ def set_session(args):
         _simple_ssh(ssh, 'rm -f ${XDG_CONF_DIR:-"$HOME/.config"}/steamos-session-type')
     _simple_ssh(ssh, f'steamos-session-select {select_arg}')
     if args.wait:
+        steamos_status = None
         count = 0
         while count < 5:
             count += 1

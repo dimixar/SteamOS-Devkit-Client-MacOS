@@ -41,30 +41,31 @@ if __name__ == '__main__':
     sys.stderr = Unbuffered(sys.stderr)
 
     os.makedirs(ARTIFACTS_DIR, exist_ok=True)
-    for python_minor in (9, 10, 11, 12):
+    for python_minor in (11, 12, 13):
         build_dir = os.path.abspath(os.path.join(ROOT_DIR, f'../steamos-devkit-py3{python_minor}'))
         interpreter = f'python3.{python_minor}'
-        # using pipenv wasn't the best idea for CI, it leaves it's files in ~/.local/share/virtualenvs/,
-        # and we need to wipe that too to try our best to be reproductible and idempotent
+        # Clean up old build directory to ensure reproducible builds
         if os.path.exists(build_dir):
-            cmd = f'{interpreter} -m pipenv --python 3.{python_minor} --venv'
-            print(f'Check if {build_dir} has a leftover virtualenv')
-            cp = subprocess.run(cmd, cwd=build_dir, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, shell=True, universal_newlines=True)
-            if cp.returncode == 0:
-                venv_dir = cp.stdout.strip('\n')
-                if os.path.exists(venv_dir):
-                    print(f'rmtree {venv_dir}')
-                    shutil.rmtree(venv_dir)
-            else:
-                print(f'no virtualenv for {build_dir} to delete')
+            venv_dir = os.path.join(build_dir, '.venv')
+            if os.path.exists(venv_dir):
+                print(f'rmtree {venv_dir}')
+                shutil.rmtree(venv_dir)
             print(f'rmtree {build_dir}')
             shutil.rmtree(build_dir)
         print(f'copytree {ROOT_DIR} -> {build_dir}')
         shutil.copytree(ROOT_DIR, build_dir)
-        pipenv_cmd = f'{interpreter} -m pipenv --python 3.{python_minor} run'
-        call(f'{pipenv_cmd} pip install -r requirements.txt', build_dir)
-        pipenv_cmd = f'{interpreter} -m pipenv run'
-        call(f'{pipenv_cmd} {interpreter} ./setup/package-linux.py', build_dir)
+        # Update pyproject.toml to target specific Python version
+        pyproject_path = os.path.join(build_dir, 'pyproject.toml')
+        with open(pyproject_path, 'r') as f:
+            content = f.read()
+        content = content.replace('requires-python = ">=3.11"', f'requires-python = ">=3.{python_minor},<3.{python_minor + 1}"')
+        with open(pyproject_path, 'w') as f:
+            f.write(content)
+        # Use uv to sync dependencies for the target Python version
+        call(f'uv sync --python {interpreter}', build_dir)
+        # Activate venv and run packaging script
+        venv_python = os.path.join(build_dir, '.venv', 'bin', 'python')
+        call(f'{venv_python} ./setup/package-linux.py', build_dir)
         g = glob.glob(f'{build_dir}/devkit-gui*.pyz')
         if len(g) != 1:
             raise Exception('No .pyz build artifact produced? Aborting')

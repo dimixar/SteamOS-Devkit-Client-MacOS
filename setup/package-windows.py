@@ -59,7 +59,7 @@ if __name__ == '__main__':
     open(os.path.join(CLIENT_DIR, r'devkit_client\version.py'), 'wt').write(f'__version__ = "{version_tag}"')
 
     print(f'Build the package')
-    subprocess.check_call([r'.\Scripts\python.exe', r'.\setup\cxfreeze-windows.py', 'build'], cwd=ROOT_DIR)
+    subprocess.check_call([r'.\.venv\Scripts\python.exe', r'.\setup\cxfreeze-windows.py', 'build'], cwd=ROOT_DIR)
 
     shutil.copytree(os.path.join(BUILD_DIR, f'exe.win-amd64-{PYTHON_PREFIX}'), DIST_DIR, dirs_exist_ok=True)
 
