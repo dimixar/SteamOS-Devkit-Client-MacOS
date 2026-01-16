@@ -1043,6 +1043,7 @@ class DevkitsWindow(ToolWindow):
         self.add_by_ip_text = ''
         self.add_by_ip_port = '{}'.format(devkit_client.DEFAULT_DEVKIT_SERVICE_HTTP)
         self.steam_client_args = None
+        self.steam_extra_args = None # only Steam Frame at this time
         self.first_draw = True
         # Hook into status updates to refresh the command line arguments
         self.devkit_commands.signal_steamos_status.connect(self.on_steamos_status)

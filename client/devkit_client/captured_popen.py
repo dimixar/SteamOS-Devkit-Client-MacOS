@@ -47,7 +47,11 @@ class LinuxCapturedPopenFactory:
         except ValueError as _:
             logger.info('Child process stdout read error in CapturedPopenFactory thread, likely due to EOF.')
         finally:
-            self.fds.remove(f)
+            try:
+                self.fds.remove(f)
+            except ValueError:
+                # we're in a race with on_shutdown_signal, ignore this
+                pass
 
     def Popen(self, cmd, cwd=None):
         if not self.enabled:

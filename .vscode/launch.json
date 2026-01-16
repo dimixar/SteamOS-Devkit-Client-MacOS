@@ -15,7 +15,7 @@
             "type": "debugpy",
             "request": "launch",
             "program": "${workspaceFolder}/patches/prepare-public-source.py",
-            "args": ["--output", "devkit-public.tar.gz"],
+            "args": [],
             "cwd": "${workspaceFolder}",
             "console": "integratedTerminal",
             "justMyCode": false,

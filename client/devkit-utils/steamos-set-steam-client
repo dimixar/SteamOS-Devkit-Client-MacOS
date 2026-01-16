@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 
 DEVKIT_TOOL_FOLDER = os.path.expanduser('~/devkit-game')
 DEVKIT_UTILS_FOLDER = os.path.expanduser('~/devkit-utils')
+STEAM_EXTRA_ARGS_FILE = os.path.expanduser('~/.config/systemd/user/steam.service.d/extra_args.conf')
 
 class SteamStatus(enum.Enum):
     # Supported values from steamos-get-status
@@ -77,6 +78,17 @@ if __name__ == '__main__':
 
     if target == SteamStatus.OS:
         if is_deckard:
+            # conf.args is the extra arguments for the normal Steam 'OS client', update it now
+            if conf.args is None or conf.args == '':
+                logger.info('Clearning extra arguments for normal Steam client')
+                if os.path.exists(STEAM_EXTRA_ARGS_FILE):
+                    os.unlink(STEAM_EXTRA_ARGS_FILE)
+            else:
+                logger.info(f'Setting extra arguments for normal Steam client: {conf.args}')
+                os.makedirs(os.path.dirname(STEAM_EXTRA_ARGS_FILE), exist_ok=True)
+                with open(STEAM_EXTRA_ARGS_FILE, 'wt') as extra_args_file:
+                    extra_args_file.write(f'[Service]\nEnvironment=STEAM_EXTRA_ARGS={conf.args}')
+
             # When disabling a sideloaded client, also delete the ~/.steam symlinks:
             # They will be re-created by the OS client when starting,
             # this prevents SteamVR trying to use the sideloaded binaries that are still there for the steam API.
@@ -107,15 +119,6 @@ if __name__ == '__main__':
             os.path.expanduser(DEVKIT_TOOL_FOLDER),
             conf.gameid
         )
-        for filename in [
-            'steamvr-update-restart-check.sh',
-        ]:
-            source_file = os.path.join('/home/steamvr/.local/share/Steam', filename)
-            target_file = os.path.join(directory, filename)
-            # optional copy, this script is getting removed (8/22/25) but we want to continue supporting old installs
-            if os.path.exists(source_file):
-                shutil.copyfile(source_file, target_file)
-                os.chmod(target_file, 0o755)
 
         # we provide our own copy of RUNSTEAM.sh rather than copying the OS version,
         # the current setup in the OS does not allow for easy updating for this script atm

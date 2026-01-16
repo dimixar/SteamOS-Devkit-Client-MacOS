@@ -1,3 +1,8 @@
+2026-01-16 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260116.0
+	* Wait for events to accumulate if we have to start the GPUVis service before capturing, lest we get an empty capture.
+
 2025-12-10 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Fix spawning of remote shell and tools so they do not cause the devkit exe to linger on exit.
