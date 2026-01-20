@@ -852,11 +852,16 @@ class DevkitClient(object):
             ],
             creationflags=SUBPROCESS_CREATION_FLAGS,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE,
         )
-        output = str(p.communicate()[0], 'utf-8')
-        logger.debug(output)
+        stdout, stderr = p.communicate()
+
+        if stderr:
+            logger.debug(f'cygpath stderr: {stderr.decode("utf-8", "replace")}')
+
         assert p.returncode == 0
+        output = stdout.decode('utf-8')
+        logger.debug(output)
         return output.split('\n')[0]
 
 
