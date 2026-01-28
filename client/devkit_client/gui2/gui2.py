@@ -41,6 +41,7 @@ import imgui
 import imgui.integrations.sdl2
 
 import devkit_client
+import devkit_client.proxy
 from devkit_client import SteamPlayDebug
 import paramiko
 import zeroconf
@@ -244,6 +245,48 @@ class DevkitCommands:
 
     def update_game(self, *args):
         return self.executor.submit(self._update_game, *args)
+
+    def _set_steam_client(self, devkit, title_name, set_config, cmdline_args, wait, gdbserver):
+        class SetSteamClientArgs:
+            def __init__(self, devkit, title_name, set_config, cmdline_args, gdbserver):
+                self.machine, self.machine_name_type = devkit.machine_command_args
+                self.login = None
+                self.http_port = devkit.http_port
+                self.name = title_name
+                self.set_config = set_config
+                self.args = cmdline_args
+                self.gdbserver = gdbserver
+
+        set_steam_client_args = SetSteamClientArgs(devkit, title_name, set_config, cmdline_args, gdbserver)
+        devkit_client.set_steam_client(set_steam_client_args)
+        self._restart_session(devkit)
+        if wait:
+            class GetStatusArgs:
+                def __init__(self, devkit):
+                    self.machine, self.machine_name_type = devkit.machine_command_args
+                    self.http_port = devkit.http_port
+                    self.login = None
+            get_status_args = GetStatusArgs(devkit)
+            count = 0
+            while count < 10:
+                count += 1
+                time.sleep(1)
+                try:
+                    steamos_status = devkit_client.steamos_get_status(get_status_args)
+                except Exception as e:
+                    devkit_client.log_exception(e)
+                    logger.error('SteamOS get status failed during set steam client, wait and retry')
+                    continue
+                if steamos_status is None:
+                    continue # is also error condition on the status
+                devkit.steamos_status = steamos_status
+                self.signal_steamos_status.emit(devkit=devkit)
+                if devkit.steam_client_status != 'SteamStatus.NOT_RUNNING':
+                    return True # reached the other side
+        return True
+
+    def set_steam_client(self, *args):
+        return self.executor.submit(self._set_steam_client, *args)
 
     def _sync_logs(self, devkit, logs_folder):
         class SyncLogsArgs:
@@ -1096,6 +1139,25 @@ class DevkitsWindow(ToolWindow):
             return None
         return devkit
 
+    # the public release of the devkit tool does not have support for Steam client sideload
+    # but still uses this function to enable command line argument overrides
+    def _set_steam_client(self, target_steam_client, arguments):
+        set_steam_client_future = self.devkit_commands.set_steam_client(
+            self.selected_devkit,
+            'steam',
+            target_steam_client,
+            arguments,
+            True,                   # wait
+            False,                  # we never set gdbserver debug from the devkits window
+        )
+        self.modal_wait = ModalWait(
+            self.viewport,
+            self.toolbar,
+            f'Changing the Steam client config on {self.selected_devkit.name!r}',
+            set_steam_client_future,
+            exit_on_success=True,
+        )
+
     def on_steamos_status(self, devkit, **kwargs):
         # Let the next tick pull the latest arguments from the selected devkit again (hopefully, the one we got a status for)
         self.steam_client_args = None
@@ -1394,6 +1456,8 @@ class DevkitsWindow(ToolWindow):
                                 set_session_future,
                                 exit_on_success=True,
                             )
+                self.steam_client_draw(steamos_status, ljust)
+
                 subtool_list = [
                     self.screenshot,
                     self.perf_overlay,
@@ -1415,6 +1479,93 @@ class DevkitsWindow(ToolWindow):
             return
         if not self.modal_wait.draw():
             self.modal_wait = None
+
+    def steam_client_draw(self, steamos_status, ljust):
+        imgui.text(f'{"Steam client":<{ljust}}:')
+        imgui.same_line()
+        imgui.push_item_width(30*CHARACTER_WIDTH)
+        imgui.text(steamos_status['steam_status_description'])
+        imgui.pop_item_width()
+        if self.selected_devkit.is_deckard:
+            if self.steam_client_args is None:
+                if 'steam_current_args' in steamos_status:
+                    self.steam_client_args = ' '.join(steamos_status['steam_current_args'])
+                else:
+                    logger.warning('Current command line arguments for the Steam client not available, falling back to default arguments.')
+                    self.steam_client_args = ' '.join(steamos_status['steam_default_args'])
+            if self.steam_extra_args is None:
+                self.steam_extra_args = steamos_status['steam_extra_args']
+                if self.steam_extra_args is None:
+                    self.steam_extra_args = ''
+            imgui.text(f'{"Arguments":<{ljust}}:')
+            imgui.same_line()
+            # Check if extra args are at the end of client args
+            if self.steam_extra_args and self.steam_client_args.endswith(self.steam_extra_args):
+                base_args = self.steam_client_args[:-len(self.steam_extra_args)]
+                imgui.text(base_args)
+                imgui.same_line(spacing=0)
+                imgui.push_style_color(imgui.COLOR_TEXT, 1.0, 1.0, 0.0)
+                imgui.text(self.steam_extra_args)
+                imgui.pop_style_color()
+            else:
+                imgui.text(self.steam_client_args)
+            imgui.text(f'{"Extra arguments":<{ljust}}:')
+            imgui.same_line()
+            imgui.push_item_width(60*CHARACTER_WIDTH)
+            changed, s = imgui.input_text('##ExtraArgs', self.steam_extra_args, 1000)
+            imgui.pop_item_width()
+            if changed:
+                self.steam_extra_args = s
+            imgui.same_line()
+            if imgui.button('Apply'):
+                self._set_steam_client('SteamStatus.OS', self.steam_extra_args)
+        else:
+            if self.steam_client_args is None:
+                if 'steam_current_args' in steamos_status:
+                    self.steam_client_args = ' '.join(steamos_status['steam_current_args'])
+                else:
+                    logger.warning('Current command line arguments for the Steam client not available, falling back to default arguments.')
+                    self.steam_client_args = ' '.join(steamos_status['steam_default_args'])
+
+            imgui.text(f'{"Arguments":<{ljust}}:')
+            imgui.same_line()
+
+            imgui.push_item_width(16*CHARACTER_WIDTH)
+            status_lookup = steamos_status['steam_status']
+            steam_args_mode = 0 if status_lookup == 'SteamStatus.OS' else 1
+            changed, v = imgui.combo(
+                '##CustomArgs',
+                steam_args_mode,
+                ['Default', 'Custom'],
+                )
+            if changed and v != steam_args_mode:
+                # Switch between normal client and dev mode immediately
+                if v == 0:
+                    self._set_steam_client('SteamStatus.OS', '')
+                else:
+                    self._set_steam_client('SteamStatus.OS_DEV', self.steam_client_args)
+                imgui.pop_item_width()
+                return
+
+            imgui.pop_item_width()
+
+            if steam_args_mode == 1:
+                imgui.same_line()
+                if imgui.button('Reset'):
+                    # Reset to the default arguments out of gamescope-session
+                    self.steam_client_args = ' '.join(steamos_status['steam_default_args'])
+                imgui.set_cursor_pos_x(ljust*CHARACTER_WIDTH)
+                imgui.push_item_width(80*CHARACTER_WIDTH)
+                changed, s = imgui.input_text('##CommandLine', self.steam_client_args, 1000)
+                imgui.pop_item_width()
+                if changed:
+                    self.steam_client_args = s
+                current_args = ' '.join(steamos_status['steam_current_args'])
+                dirty = self.steam_client_args != current_args
+                if dirty:
+                    imgui.same_line()
+                    if imgui.button('Apply'):
+                        self._set_steam_client('SteamStatus.OS_DEV', self.steam_client_args)
 
 
 class ConsoleHandler(logging.Handler):
@@ -1616,7 +1767,7 @@ class UpdateTitle(ToolWindow):
         if len(gameid) > 0:
             if self.is_sideload:
                 prefix = f'ValveSideLoad.{gameid}.'
-            else:   
+            else:
                 prefix = f'UpdateTitle.{gameid}.'
         else:
             # return the current settings with no decorations (APIHandler)
@@ -1782,7 +1933,7 @@ class UpdateTitle(ToolWindow):
         imgui.next_column()
 
         if not self.is_deckard:
-            runtime_options = [v for (k,v) in devkit_client.RUNTIME_DESCRIPTIONS.items() if k not in (devkit_client.RuntimeOptions.Android, devkit_client.RuntimeOptions.SLR3_arm64)]
+            runtime_options = [v for (k,v) in devkit_client.RUNTIME_DESCRIPTIONS.items() if k not in (devkit_client.RuntimeOptions.Android, devkit_client.RuntimeOptions.SLR4_arm64)]
         else:
             runtime_options = list(devkit_client.RUNTIME_DESCRIPTIONS.values())
 
@@ -1904,7 +2055,7 @@ class UpdateTitle(ToolWindow):
 
         imgui.columns(2)
         imgui.set_column_width(0, 170)
-        
+
         if self.is_sideload:
             save_config = self.draw_sideload_select()
         else:
@@ -1918,7 +2069,7 @@ class UpdateTitle(ToolWindow):
         if changed:
             self.local_folder = s
         imgui.next_column()
-        
+
         if self.is_sideload:
             self.draw_sideload_filtering()
         else:
@@ -2045,7 +2196,7 @@ class UpdateTitle(ToolWindow):
         e = self.modal_wait.error
         if e is not None and str(e).find('Please install app id 480') >= 0:
             # user is trying to deploy the Steamworks SDK sample app,
-            # that requires having 480 installed to the account which isn't super obvious to do 
+            # that requires having 480 installed to the account which isn't super obvious to do
             # as it does not show in the store
             logger.info('AppID 480 is needed, installing')
             install_480_future = self.devkit_commands.simple_command(
@@ -3477,6 +3628,8 @@ def main():
 
     # a reasonable level of verbosity, don't even do more when using --verbose
     logging.getLogger('paramiko').setLevel(logging.WARNING)
+
+    devkit_client.proxy.disable_proxy()
 
     shutdown_signal = signalslot.Signal()
 

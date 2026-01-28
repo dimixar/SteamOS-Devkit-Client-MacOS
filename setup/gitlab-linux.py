@@ -41,7 +41,7 @@ if __name__ == '__main__':
     sys.stderr = Unbuffered(sys.stderr)
 
     os.makedirs(ARTIFACTS_DIR, exist_ok=True)
-    for python_minor in (11, 12, 13):
+    for python_minor in (11, 12, 13, 14):
         build_dir = os.path.abspath(os.path.join(ROOT_DIR, f'../steamos-devkit-py3{python_minor}'))
         interpreter = f'python3.{python_minor}'
         # Clean up old build directory to ensure reproducible builds

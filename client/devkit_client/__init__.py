@@ -89,8 +89,9 @@ class RuntimeOptions(enum.IntEnum):
     SLR1 = 2
     SLR3 = 3
     Android = 4
-    SLR3_arm64 = 5
+    SLR4_arm64 = 5
     Proton_Experimental = 6
+    SLR4 = 7
 
 RUNTIME_DESCRIPTIONS = collections.OrderedDict([
     (RuntimeOptions.Unspecified, "Not specified"),
@@ -99,7 +100,8 @@ RUNTIME_DESCRIPTIONS = collections.OrderedDict([
     (RuntimeOptions.SLR1, "Steam Linux Runtime 1.0 (scout)"),
     (RuntimeOptions.SLR3, "Steam Linux Runtime 3.0 (sniper)"),
     (RuntimeOptions.Android, "Android"),
-    (RuntimeOptions.SLR3_arm64, "Steam Linux Runtime 3.0 ARM64 (sniper)")
+    (RuntimeOptions.SLR4_arm64, "Steam Linux Runtime 4.0 ARM64"),
+    (RuntimeOptions.SLR4, "Steam Linux Runtime 4.0")
 ])
 
 RUNTIME_ALIASES = {
@@ -107,8 +109,9 @@ RUNTIME_ALIASES = {
     RuntimeOptions.SLR1: 'SteamLinuxRuntime',
     RuntimeOptions.SLR3: 'SteamLinuxRuntime_sniper',
     RuntimeOptions.Android: 'fauxdroid',
-    RuntimeOptions.SLR3_arm64: 'SteamLinuxRuntime_sniper-arm64',
     RuntimeOptions.Proton_Experimental: 'proton-experimental',
+    RuntimeOptions.SLR4_arm64: 'SteamLinuxRuntime_sniper-arm64',
+    RuntimeOptions.SLR4: 'SteamLinuxRuntime_sniper',
 }
 
 STEAMOS_DEVKIT_SERVICE = "_steamos-devkit._tcp"
@@ -619,12 +622,12 @@ def ensure_devkit_key():
         key_path = os.path.join(key_folder, 'devkit_rsa')
         pubkey_path = os.path.join(key_folder, 'devkit_rsa.pub')
         try:
-            key = paramiko.RSAKey.from_private_key_file(key_path)
+            key = paramiko.PKey.from_path(key_path)
         except PermissionError as e:
             logger.warning(e)
             logger.warning('Fix permissions and try paramiko key load again.')
             _fix_key_permissions(key_path, pubkey_path)
-            key = paramiko.RSAKey.from_private_key_file(key_path)
+            key = paramiko.PKey.from_path(key_path)
         except FileNotFoundError as e:
             # first time setup
             logger.warning(f'{key_path} not found - generating a new passwordless devkit key')
@@ -1260,6 +1263,30 @@ def new_or_ensure_game(args):
 
     return True
 
+
+def set_steam_client(args):
+    # Supported incoming args.name values:
+    # None, 'default' or 'SteamStatus.OS': reset to the default OS client
+    # 'SteamStatus.OS_DEV': setup the default OS client in 'dev mode'
+    # 'steam' or 'SteamStatus.SIDE': setup the sideloaded Steam client
+    if args.set_config is None or args.set_config == 'default':
+        args.set_config = 'SteamStatus.OS'
+    elif args.set_config in SIDELOAD_GAMEIDS:
+        args.set_config = 'SteamStatus.SIDE'
+    logger.info(
+        "Setting the steam client for the main session to %r on machine %r",
+        args.set_config,
+        args.machine
+    )
+    command = f'python3 ~/devkit-utils/steamos-set-steam-client --client {args.set_config} --gameid {args.name}'
+    if args.args is not None:
+        command += f' --args={shlex.quote(args.args)}'
+    if args.gdbserver:
+        command += ' --gdbserver'
+    ssh = _open_ssh_for_args(args)
+    (_, _, exit_status) = _simple_ssh(ssh, command)
+    if exit_status != 0:
+        raise Exception('Failed to set steam client, please see status window.')
 
 def sync_logs(args):
     client = DevkitClient()

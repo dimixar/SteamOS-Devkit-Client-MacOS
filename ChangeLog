@@ -1,3 +1,14 @@
+2026-01-28 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260128.0
+	* Linux: work around a compatiblity issue with some Ubuntu systems
+	* proxy: disable proxy when connecting to devices
+	* runtime: new steamrt4 and steamrt4 arm64 runtimes (the latter is Steam Frame only)
+	* sniper-arm64 has been retired and won't ship to the public, switch over to steamrt4-arm64
+	* add back support for changing the steam client command line arguments
+	* Linux: add support for Python 3.14
+	* Windows: update to Python 3.14
+
 2026-01-16 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20260116.0
@@ -65,7 +76,7 @@
 	* Release v0.20240804.0
 	* Add Python 3.12 support on Linux
 	* Bundle the SDL2 binaries with the Linux release (was previously expected from system)
-	* Update the Windows build to Python 3.12 
+	* Update the Windows build to Python 3.12
 
 2024-07-09 Timothee Besset <ttimo@valvesoftware.com>
 
