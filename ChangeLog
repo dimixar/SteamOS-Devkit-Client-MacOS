@@ -1,3 +1,10 @@
+2026-02-12 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260212.0
+	* Fix handling of Windows code page, fixes support for non English Windows.
+	* Disable auto-uploads when the user cancels an upload operation.
+	* Prevent multiple upload operations from running at the same time, which could get triggered via the build notification mechanism.
+
 2026-01-28 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20260128.0
@@ -6,8 +13,6 @@
 	* runtime: new steamrt4 and steamrt4 arm64 runtimes (the latter is Steam Frame only)
 	* sniper-arm64 has been retired and won't ship to the public, switch over to steamrt4-arm64
 	* add back support for changing the steam client command line arguments
-	* Linux: add support for Python 3.14
-	* Windows: update to Python 3.14
 
 2026-01-16 Timothee Besset <ttimo@valvesoftware.com>
 

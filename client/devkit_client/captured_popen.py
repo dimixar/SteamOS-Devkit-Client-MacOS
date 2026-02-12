@@ -64,6 +64,8 @@ class LinuxCapturedPopenFactory:
             cmd,
             cwd=cwd,
             text=True,
+            encoding='utf-8',
+            errors='replace',
             bufsize=1,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,

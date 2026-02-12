@@ -1759,6 +1759,7 @@ class UpdateTitle(ToolWindow):
         self.restore_settings(self.selected_config)
         self.update_future = None
         self.modal_wait = None
+        self.pending_upload_names = set()
         self.deps = {}
         # cancel signal emitted to the low level execution if we want to cancel the rsync transfer
         self.cancel_signal = signalslot.Signal()
@@ -2105,7 +2106,7 @@ class UpdateTitle(ToolWindow):
             self.draw_title_runtime()
 
         if self.is_sideload:
-            self.draw_sideload_settings()
+            self.draw_sideload_gdb_settings()
 
         imgui.text('Auto upload:')
         imgui.next_column()
@@ -2116,8 +2117,7 @@ class UpdateTitle(ToolWindow):
             save_config = True
 
         if self.is_sideload:
-            # for title uploads only
-            self.auto_start = False
+            self.draw_sideload_restart_settings()
         else:
             imgui.text('Auto start:')
             imgui.next_column()
@@ -2186,6 +2186,14 @@ class UpdateTitle(ToolWindow):
         # signal emitted by the UI to request transfer cancel, emit back to the low level
         logger.info('Cancelling upload operation')
         self.cancel_signal.emit()
+        if self.pending_upload_names:
+            logger.info(f'Clearing pending upload queue: {self.pending_upload_names}')
+            self.pending_upload_names.clear()
+        if self.auto_upload:
+            logger.info('Disabling auto upload due to user cancel')
+            self.auto_upload = False
+            self.save_settings(self.title_name, self.settings)
+            self.settings.save_settings()
 
     def on_upload_done(self, **kwargs):
         devkit = self.devkits_window.selected_devkit
@@ -2218,6 +2226,21 @@ class UpdateTitle(ToolWindow):
             # spins up a new modal wait, which will auto-close
             self.do_start()
             return
+
+        # process any pending build success notifications before closing the modal
+        if self.pending_upload_names:
+            if self.modal_wait.error is not None:
+                logger.info(f'Upload failed, clearing pending upload queue: {self.pending_upload_names}')
+                self.pending_upload_names.clear()
+            else:
+                pending_name = self.pending_upload_names.pop()
+                logger.info(f'Processing pending build success notification for {pending_name!r}')
+                try:
+                    self.on_build_success(pending_name)
+                except Exception as e:
+                    logger.error(f'Failed to process pending build success for {pending_name!r}: {e!r}')
+                    self.pending_upload_names.clear()
+                return
 
         # setting this late triggers the modal to close still
         self.modal_wait.exit_on_success = True
@@ -2335,6 +2358,10 @@ class UpdateTitle(ToolWindow):
 
     def on_build_success(self, name, **kwargs):
         settings_prefix = 'UpdateTitle'
+        if self.update_future is not None and not self.update_future.done():
+            logger.info(f'Received a build success notification for {name!r}, queuing for upload after current transfer completes.')
+            self.pending_upload_names.add(name)
+            return
         auto_upload_pref = f'{settings_prefix}.{name}.auto_upload'
         if auto_upload_pref not in self.settings:
             # Exception message is a little misleading, could just be we have no saved setting

@@ -191,10 +191,19 @@ def get_username():
             raise Exception('Unable to obtain USERNAME on this system. We should stop now.')
     return USERNAME
 
+def _subprocess_encoding():
+    """Return the correct encoding for capturing text output from subprocesses."""
+    if platform.system() == 'Windows':
+        import ctypes
+        return f'cp{ctypes.windll.kernel32.GetOEMCP()}'
+    return 'utf-8'
+
 def windows_get_domain_and_name():
     return subprocess.check_output(
         'whoami',
         text=True,
+        encoding=_subprocess_encoding(),
+        errors='replace',
         creationflags=SUBPROCESS_CREATION_FLAGS,
     ).strip('\n')
 
@@ -242,6 +251,8 @@ def _locate_remote_debugger(vswhere_path, version):
     vs_install_path = subprocess.check_output(
         [str(vswhere_path), '-latest', '-version', version_range, '-prerelease', '-property', 'installationPath'],
         text=True,
+        encoding='utf-8',
+        errors='replace',
         creationflags=SUBPROCESS_CREATION_FLAGS,
     ).strip('\n')
     if not vs_install_path:
@@ -604,7 +615,9 @@ def _fix_key_permissions(key_path, pubkey_path):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 creationflags=SUBPROCESS_CREATION_FLAGS,
-                text=True
+                text=True,
+                encoding=_subprocess_encoding(),
+                errors='replace'
             )
             if cp.returncode == 0:
                 logger.debug(' '.join(cmd))
