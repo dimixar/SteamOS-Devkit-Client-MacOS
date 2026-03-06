@@ -1,3 +1,8 @@
+2026-03-06 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260306.0
+	* Enable remote debugging support for Proton Experimental. Was unintentionally limited to Proton Stable only.
+
 2026-02-12 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20260212.0

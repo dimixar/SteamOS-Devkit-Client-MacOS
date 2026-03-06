@@ -42,7 +42,7 @@ import imgui.integrations.sdl2
 
 import devkit_client
 import devkit_client.proxy
-from devkit_client import SteamPlayDebug
+from devkit_client import RuntimeOptions, SteamPlayDebug
 import paramiko
 import zeroconf
 
@@ -220,7 +220,7 @@ class DevkitCommands:
                 self.set_keyval = []
 
         new_game_args = NewGameArgs(devkit, restart_steam, *args)
-        if select_runtime == devkit_client.RuntimeOptions.SteamPlay:
+        if select_runtime in (devkit_client.RuntimeOptions.SteamPlay, devkit_client.RuntimeOptions.Proton_Experimental):
             # access via getattr in the low level
             new_game_args.set_keyval = [
                 'steam_play=1',
@@ -1957,7 +1957,7 @@ class UpdateTitle(ToolWindow):
                     break
             assert self.selected_runtime is not None
 
-        if self.selected_runtime == devkit_client.RuntimeOptions.SteamPlay and not self.is_deckard:
+        if self.selected_runtime in (devkit_client.RuntimeOptions.SteamPlay, devkit_client.RuntimeOptions.Proton_Experimental) and not self.is_deckard:
             imgui.next_column()
 
 # runtime dependencies for the title: off until the Steam side is ready for support
@@ -2287,7 +2287,7 @@ class UpdateTitle(ToolWindow):
             # this allows for more custom options, such as --copy-links etc.
             filter_args += filter_tokens
         steam_play_debug_enum = SteamPlayDebug.Disabled
-        if self.selected_runtime == devkit_client.RuntimeOptions.SteamPlay and self.steam_play_debug:
+        if self.selected_runtime in (devkit_client.RuntimeOptions.SteamPlay, devkit_client.RuntimeOptions.Proton_Experimental) and self.steam_play_debug:
             steam_play_debug_enum = SteamPlayDebug.Wait if self.steam_play_debug_wait else SteamPlayDebug.Start
         args_or_cmdline = None
         if self.is_sideload:
@@ -3353,7 +3353,7 @@ class ImGui_SDL2_Viewport:
         return True
 
     def report_versions(self):
-        logger.info('Valve devkit client UI %s', devkit_client.__version__)
+        logger.info('Devkit tool version: %s - public distribution build.', devkit_client.__version__)
         logger.info('Python %s', platform.python_version())
         logger.info('Using pyimgui %s', imgui.__version__)
         logger.info('Using imgui %s', imgui.get_version())
