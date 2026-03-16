@@ -110,8 +110,8 @@ RUNTIME_ALIASES = {
     RuntimeOptions.SLR3: 'SteamLinuxRuntime_sniper',
     RuntimeOptions.Android: 'fauxdroid',
     RuntimeOptions.Proton_Experimental: 'proton-experimental',
-    RuntimeOptions.SLR4_arm64: 'SteamLinuxRuntime_sniper-arm64',
-    RuntimeOptions.SLR4: 'SteamLinuxRuntime_sniper',
+    RuntimeOptions.SLR4_arm64: 'SteamLinuxRuntime_4-arm64',
+    RuntimeOptions.SLR4: 'SteamLinuxRuntime_4',
 }
 
 STEAMOS_DEVKIT_SERVICE = "_steamos-devkit._tcp"

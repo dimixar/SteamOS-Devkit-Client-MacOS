@@ -1,3 +1,8 @@
+2026-03-16 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260316.0
+	* Fix the new SLR 4.0 runtime options.
+
 2026-03-06 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20260306.0
