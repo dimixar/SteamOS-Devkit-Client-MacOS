@@ -48,6 +48,8 @@ import zeroconf
 
 from devkit_client.icon import ICON_FILENAME
 
+from devkit_client.gui2.file_dialogs import browse_directory, browse_file
+
 CHARACTER_WIDTH = 8
 CHARACTER_HEIGHT = 14 # e.g. a line of text
 
@@ -818,6 +820,8 @@ class Toolbar:
 
     def on_draw(self, **kwargs):
         pressed_buttons = []
+        imgui.set_next_window_position(0, 0, imgui.ALWAYS)
+        imgui.set_next_window_size(self.viewport.width, self.height, imgui.ALWAYS)
         imgui.begin('Toolbar', False, imgui.WINDOW_NO_MOVE | imgui.WINDOW_NO_COLLAPSE | imgui.WINDOW_NO_TITLE_BAR | imgui.WINDOW_NO_RESIZE)
         for button_name in (
             DevkitsWindow.BUTTON_NAME,
@@ -835,8 +839,6 @@ class Toolbar:
                 if imgui.button(button_name):
                     pressed_buttons.append(button_name)
                 imgui.same_line()
-        imgui.set_window_position(0, 0)
-        imgui.set_window_size(self.viewport.width, self.height)
         imgui.end()
         for button_name in pressed_buttons:
             # Signal needs to be fired outside of imgui begin/end blocks so draws can be done in the handlers
@@ -866,6 +868,7 @@ class ToolWindow:
 
     def on_pressed(self, name, **kwargs):
         if name != self.name:
+            self.visible = False
             return
         self.visible = True
         self.focus_trigger = True
@@ -878,8 +881,8 @@ class ToolWindow:
         if not self.toolbar.is_devkit_selected and not self.tick_without_devkit:
             return
         # Size up the window to fill the viewport on the first draw
-        imgui.set_next_window_position(0, self.toolbar.height, imgui.ONCE)
-        imgui.set_next_window_size(self.viewport.width, self.viewport.height - self.toolbar.height, imgui.ONCE)
+        imgui.set_next_window_position(0, self.toolbar.height, imgui.ALWAYS)
+        imgui.set_next_window_size(self.viewport.width, self.viewport.height - self.toolbar.height, imgui.ALWAYS)
         if self.focus_trigger:
             imgui.set_next_window_focus()
             self.focus_trigger = False
@@ -889,6 +892,17 @@ class ToolWindow:
     def tick(self, visible):
         '''Customize in child classes'''
         pass
+
+    def show_error_modal(self, error_message, title='Error'):
+        '''Show a modal error dialog to the user'''
+        failed_future = concurrent.futures.Future()
+        failed_future.set_exception(Exception(error_message))
+        self.modal_wait = ModalWait(
+            self.viewport,
+            self.toolbar,
+            title,
+            failed_future
+        )
 
 
 class ModalWait:
@@ -997,7 +1011,7 @@ class ModalWait:
         # Note: tried imgui.WINDOW_ALWAYS_AUTO_RESIZE but could not get a useful behavior out of it
         if imgui.begin_popup_modal(self.title):
             imgui.begin_child('message', imgui.get_window_width(), imgui.get_window_height()-button_offset)
-            imgui.input_text_multiline('', self.output_text, len(self.output_text)+1, imgui.get_window_width(), imgui.get_window_height(), imgui.INPUT_TEXT_READ_ONLY)
+            imgui.input_text_multiline('', self.output_text, -1, imgui.get_window_width(), imgui.get_window_height(), imgui.INPUT_TEXT_READ_ONLY)
             imgui.end_child()
 
             if in_progress:
@@ -1239,10 +1253,7 @@ class DevkitsWindow(ToolWindow):
                 )
             self.first_draw = False
 
-        with imgui_window(self.BUTTON_NAME, True, imgui.WINDOW_NO_COLLAPSE) as (_, opened):
-            if not opened:
-                self.visible = False
-                return
+        with imgui_window(self.BUTTON_NAME, False, imgui.WINDOW_NO_COLLAPSE | imgui.WINDOW_NO_MOVE | imgui.WINDOW_NO_RESIZE) as (_, opened):
 
             imgui.text('Connect to Steam Deck by IP:')
             imgui.same_line()
@@ -1628,30 +1639,21 @@ class ConsoleWindow(ToolWindow):
         # Draw even when no kit is active
         self.tick_without_devkit = True
         self.autoscroll = self.settings.get(ConsoleWindow.SETTINGS_NAME, True)
-        self.autoscroll_y = 0
 
     def tick(self, visible):
-        (_, opened) = imgui.begin(self.BUTTON_NAME, True, imgui.WINDOW_NO_COLLAPSE)
-        if not opened:
-            self.visible = False
-            imgui.end()
-            return
+        imgui.begin(self.BUTTON_NAME, False, imgui.WINDOW_NO_COLLAPSE | imgui.WINDOW_NO_MOVE | imgui.WINDOW_NO_RESIZE)
         clicked, v = imgui.checkbox('Auto-scroll on output', self.autoscroll)
         if clicked:
             self.autoscroll = v
             self.settings[ConsoleWindow.SETTINGS_NAME] = v
         imgui.begin_child('console')
         text, text_len = self.handler.text_and_len
-        # the +1 fixes flickering memory garbage text appearing at the end of the log,
-        # I suspect there's an off-by-one somewhere with the terminating \0, maybe that's an imgui fix (core.pyx)
-        imgui.input_text_multiline('', text, text_len+1, imgui.get_window_width(), imgui.get_window_height(), imgui.INPUT_TEXT_READ_ONLY)
+        line_count = text.count('\n') + 1
+        content_height = line_count * imgui.get_text_line_height() + imgui.get_style().frame_padding.y * 2
+        widget_height = max(content_height, imgui.get_window_height())
+        imgui.input_text_multiline('', text, -1, imgui.get_window_width(), widget_height, imgui.INPUT_TEXT_READ_ONLY)
         if self.autoscroll:
-            imgui.begin_child('')
-            max_y = imgui.get_scroll_max_y()
-            if max_y != self.autoscroll_y:
-                imgui.set_scroll_y(max_y)
-                self.autoscroll_y = max_y
-            imgui.end_child()
+            imgui.set_scroll_y(imgui.get_scroll_max_y())
         imgui.end_child()
         imgui.end()
 
@@ -2040,6 +2042,31 @@ class UpdateTitle(ToolWindow):
         assert not self.is_sideload
         imgui.text('Start Command:')
         imgui.next_column()
+        if imgui.button('...##BrowseStartCommand'):
+            if not self.local_folder:
+                self.show_error_modal('Set the local folder first')
+            else:
+                # Construct a file path within local_folder to make browse_file open in that directory
+                # browse_file treats current_path as a file and opens in its parent, so we need to pass a file path
+                if self.start_command:
+                    browse_path = os.path.join(self.local_folder, self.start_command)
+                else:
+                    # Pass a dummy file path within local_folder so browse_file opens in local_folder
+                    browse_path = os.path.join(self.local_folder, 'dummy')
+                result = browse_file('Select Startup Command', browse_path, [('All files', '*')])
+                if result:
+                    abs_result = os.path.abspath(result)
+                    abs_local_folder = os.path.abspath(self.local_folder)
+                    
+                    try:
+                        rel_path = os.path.relpath(abs_result, abs_local_folder)
+                        if rel_path.startswith('..'):
+                            self.show_error_modal('Selected file must be within the local folder')
+                        else:
+                            self.start_command = rel_path
+                    except ValueError as e:
+                        self.show_error_modal(f'Selected file must be within the local folder: {e}')
+        imgui.same_line()
         imgui.push_item_width(-1)
         changed, s = imgui.input_text('##StartCommand', self.start_command, 1000)
         imgui.next_column()
@@ -2048,11 +2075,7 @@ class UpdateTitle(ToolWindow):
             self.start_command = s
 
     def tick(self, visible):
-        (_, opened) = imgui.begin(self.BUTTON_NAME, True, imgui.WINDOW_NO_COLLAPSE)
-        if not opened:
-            self.visible = False
-            imgui.end()
-            return
+        imgui.begin(self.BUTTON_NAME, False, imgui.WINDOW_NO_COLLAPSE | imgui.WINDOW_NO_MOVE | imgui.WINDOW_NO_RESIZE)
 
         imgui.columns(2)
         imgui.set_column_width(0, 170)
@@ -2064,6 +2087,11 @@ class UpdateTitle(ToolWindow):
 
         imgui.text('Local Folder:')
         imgui.next_column()
+        if imgui.button('...##BrowseLocalFolder'):
+            result = browse_directory('Select Local Folder', self.local_folder)
+            if result:
+                self.local_folder = result
+        imgui.same_line()
         imgui.push_item_width(-1)
         changed, s = imgui.input_text('##LocalFolder', self.local_folder, 1000)
         imgui.pop_item_width()
@@ -2441,15 +2469,16 @@ class DeviceLogs(ToolWindow):
             self.logs_folder = str(pathlib.Path(os.path.expanduser('~/.devkit-client-gui/logs')))
 
     def tick(self, visible):
-        (_, opened) = imgui.begin(self.BUTTON_NAME, True, imgui.WINDOW_NO_COLLAPSE)
-        if not opened:
-            self.visible = False
-            imgui.end()
-            return
+        imgui.begin(self.BUTTON_NAME, False, imgui.WINDOW_NO_COLLAPSE | imgui.WINDOW_NO_MOVE | imgui.WINDOW_NO_RESIZE)
         imgui.columns(2)
         imgui.set_column_width(0, 170)
         imgui.text('Download logs to:')
         imgui.next_column()
+        if imgui.button('...##BrowseDownloadLogsFolder'):
+            result = browse_directory('Select Download Logs Folder', self.logs_folder)
+            if result:
+                self.logs_folder = result
+        imgui.same_line()
         imgui.push_item_width(-1)
         changed, s = imgui.input_text(' ', self.logs_folder, 1000)
         if changed:
@@ -2470,7 +2499,10 @@ class DeviceLogs(ToolWindow):
                 exit_on_success=True,
             )
         imgui.begin_child('logs')
-        imgui.input_text_multiline('', self.steam_log, len(self.steam_log)+1, imgui.get_window_width(), imgui.get_window_height(), imgui.INPUT_TEXT_READ_ONLY)
+        line_count = self.steam_log.count('\n') + 1
+        content_height = line_count * imgui.get_text_line_height() + imgui.get_style().frame_padding.y * 2
+        widget_height = max(content_height, imgui.get_window_height())
+        imgui.input_text_multiline('', self.steam_log, -1, imgui.get_window_width(), widget_height, imgui.INPUT_TEXT_READ_ONLY)
         if self.scroll_down:
             imgui.set_scroll_y(imgui.get_scroll_max_y())
             self.scroll_down = False
@@ -2591,7 +2623,12 @@ class Screenshot(SubTool):
 
         imgui.text('Folder:')
         imgui.same_line()
-        imgui.set_next_item_width(48*CHARACTER_WIDTH)
+        if imgui.button('...##BrowseScreenshotFolder'):
+            result = browse_directory('Select Screenshot Folder', self.settings[self.FOLDER_KEY])
+            if result:
+                self.settings[self.FOLDER_KEY] = result
+        imgui.same_line()
+        imgui.set_next_item_width(40*CHARACTER_WIDTH)
         changed, s = imgui.input_text('##screenshot_folder', self.settings[self.FOLDER_KEY], 260)
         if changed:
             self.settings[self.FOLDER_KEY] = s
@@ -2665,7 +2702,12 @@ class PerfOverlay(SubTool):
     def devkits_window_draw(self, selected_devkit):
         imgui.text('Folder:')
         imgui.same_line()
-        imgui.set_next_item_width(48*CHARACTER_WIDTH)
+        if imgui.button('...##BrowsePerfDataFolder'):
+            result = browse_directory('Select Perf Data Folder', self.settings[self.FOLDER_KEY])
+            if result:
+                self.settings[self.FOLDER_KEY] = result
+        imgui.same_line()
+        imgui.set_next_item_width(40*CHARACTER_WIDTH)
         changed, s = imgui.input_text('##PerfDataFolder', self.settings[self.FOLDER_KEY], 260)
         if changed:
             self.settings[self.FOLDER_KEY] = s
@@ -2764,7 +2806,12 @@ class GPUTrace(SubTool):
     def devkits_window_draw(self, selected_devkit):
         imgui.text('  File:')
         imgui.same_line()
-        imgui.set_next_item_width(48*CHARACTER_WIDTH)
+        if imgui.button('...##BrowseGpuTraceFile'):
+            result = browse_file('Select GPU Trace File', self.settings[self.FILEPATH_KEY])
+            if result:
+                self.settings[self.FILEPATH_KEY] = result
+        imgui.same_line()
+        imgui.set_next_item_width(40*CHARACTER_WIDTH)
         changed, s = imgui.input_text('##gpu_trace_filepath', self.settings[self.FILEPATH_KEY], 260)
         if changed:
             self.settings[self.FILEPATH_KEY] = s
@@ -2774,7 +2821,14 @@ class GPUTrace(SubTool):
             self.settings[self.LAUNCH_KEY] = v
         imgui.same_line()
         imgui.set_cursor_pos_x(74*CHARACTER_WIDTH)
-        imgui.set_next_item_width(48*CHARACTER_WIDTH)
+        imgui.text('GPUVis:')
+        imgui.same_line()
+        if imgui.button('...##BrowseGpuvisPath'):
+            result = browse_file('Select GPUVis Executable', self.settings[self.GPUVIS_KEY])
+            if result:
+                self.settings[self.GPUVIS_KEY] = result
+        imgui.same_line()
+        imgui.set_next_item_width(40*CHARACTER_WIDTH)
         changed, s = imgui.input_text('##gpu_trace_gpuvis_path', self.settings[self.GPUVIS_KEY], 260)
         if changed:
             self.settings[self.GPUVIS_KEY] = s
@@ -2824,7 +2878,12 @@ class RGPCapture(SubTool):
     def devkits_window_draw(self, selected_devkit):
         imgui.text('Folder:')
         imgui.same_line()
-        imgui.set_next_item_width(48*CHARACTER_WIDTH)
+        if imgui.button('...##BrowseRgpCaptureFolder'):
+            result = browse_directory('Select RGP Capture Folder', self.settings[self.FOLDER_KEY])
+            if result:
+                self.settings[self.FOLDER_KEY] = result
+        imgui.same_line()
+        imgui.set_next_item_width(40*CHARACTER_WIDTH)
         changed, s = imgui.input_text('##rgp_capture_folder', self.settings[self.FOLDER_KEY], 260)
         if changed:
             self.settings[self.FOLDER_KEY] = s
@@ -2834,7 +2893,20 @@ class RGPCapture(SubTool):
             self.settings[self.LAUNCH_KEY] = v
         imgui.same_line()
         imgui.set_cursor_pos_x(74*CHARACTER_WIDTH)
-        imgui.set_next_item_width(48*CHARACTER_WIDTH)
+        imgui.text('RGP:')
+        imgui.same_line()
+        if imgui.button('...##BrowseRgpPath'):
+            # Determine appropriate file filter based on platform
+            import platform
+            if platform.system() == 'Windows':
+                filetypes = [('Executable files', '*.exe')]
+            else:
+                filetypes = [('All files', '*')]
+            result = browse_file('Select RGP Executable', self.settings[self.RGP_KEY], filetypes)
+            if result:
+                self.settings[self.RGP_KEY] = result
+        imgui.same_line()
+        imgui.set_next_item_width(40*CHARACTER_WIDTH)
         changed, s = imgui.input_text('##rgp_path', self.settings[self.RGP_KEY], 260)
         if changed:
             self.settings[self.RGP_KEY] = s
@@ -2906,9 +2978,8 @@ class RenderDocCapture(SubTool):
 
     def devkits_window_draw(self, selected_devkit):
         imgui.text('RenderDoc:')
-
         imgui.same_line()
-        imgui.set_cursor_pos_x(57*8+1)
+        imgui.set_cursor_pos_x(102)
         changed, v = imgui.checkbox('Enable capture layer', selected_devkit.is_renderdoc_capture_enabled)
         if changed:
             if v:
@@ -3017,7 +3088,12 @@ class ProtonLogs(SubTool):
     def devkits_window_draw(self, selected_devkit):
         imgui.text('Folder:')
         imgui.same_line()
-        imgui.set_next_item_width(48*CHARACTER_WIDTH)
+        if imgui.button('...##BrowseProtonLogsFolder'):
+            result = browse_directory('Select Proton Logs Folder', self.settings[self.FOLDER_KEY])
+            if result:
+                self.settings[self.FOLDER_KEY] = result
+        imgui.same_line()
+        imgui.set_next_item_width(40*CHARACTER_WIDTH)
         changed, s = imgui.input_text('##proton_logs_folder', self.settings[self.FOLDER_KEY], 260)
         if changed:
             self.settings[self.FOLDER_KEY] = s
@@ -3076,7 +3152,12 @@ class ControllerConfigs(SubTool):
     def devkits_window_draw(self, selected_devkit):
         imgui.text('Folder:')
         imgui.same_line()
-        imgui.set_next_item_width(48*CHARACTER_WIDTH)
+        if imgui.button('...##BrowseControllerConfigFolder'):
+            result = browse_directory('Select Controller Config Folder', self.settings[self.FOLDER_KEY])
+            if result:
+                self.settings[self.FOLDER_KEY] = result
+        imgui.same_line()
+        imgui.set_next_item_width(40*CHARACTER_WIDTH)
         changed, s = imgui.input_text(
             '##controller_config_folder',
             self.settings[self.FOLDER_KEY],

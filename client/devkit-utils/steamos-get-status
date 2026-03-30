@@ -89,6 +89,8 @@ def steam_process_get_path_and_args():
             sp = shlex.split(l)
             path = sp[1]
             args = sp[2:]
+            # strip -srt-logger-opened: injected by steam.sh at runtime, if we keep it we break logger init
+            args = [a for a in args if a != '-srt-logger-opened']
             return (path, args)
 
 def steam_process_get_path():
