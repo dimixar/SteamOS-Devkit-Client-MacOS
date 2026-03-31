@@ -1,6 +1,6 @@
 2026-03-31 Timothee Besset <ttimo@valvesoftware.com>
 
-	* Release v0.20260331.0
+	* Release v0.20260331.1
 	* UX: added file and folder browser buttons as needed.
 	* UX: fix the console autoscrolling so it doesn't draw corrupted text anymore.
 	* UX: main window can be resized, tool windows can no longer be dragged and resized inside the main window.

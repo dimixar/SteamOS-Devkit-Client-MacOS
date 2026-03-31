@@ -89,7 +89,9 @@ print(f'modules: {modules!r}')
 
 build_exe_options = {
     'packages': modules, # this actually takes a list of module names
-    'excludes': ['tkinter'],
+     # TEMP - we need tkinter for the Windows file dialog workaround, remove again when we have a better solution
+    #'excludes': ['tkinter'],
+    'excludes': [],
     'path': ['client'] + sys.path,
     # Add vcredist dlls
     'include_msvcr': True,
