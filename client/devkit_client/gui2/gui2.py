@@ -810,6 +810,7 @@ class Toolbar:
         self.height = 35
         self.signal_pressed = signalslot.Signal(args = ['name'])
         self.selected_devkit = None
+        self.tool_window_names = set()
 
     @property
     def is_devkit_selected(self):
@@ -865,10 +866,13 @@ class ToolWindow:
     def setup(self):
         self.viewport.signal_draw.connect(self.on_draw)
         self.toolbar.signal_pressed.connect(self.on_pressed)
+        self.toolbar.tool_window_names.add(self.name)
 
     def on_pressed(self, name, **kwargs):
         if name != self.name:
-            self.visible = False
+            # hide if another tool window is opened, but ignore on_pressed even for subtools (that also come through here)
+            if name in self.toolbar.tool_window_names:
+                self.visible = False
             return
         self.visible = True
         self.focus_trigger = True
