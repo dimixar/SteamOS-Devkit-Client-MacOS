@@ -1,3 +1,9 @@
+2026-04-03 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260403.0
+	* Title upload auto-start was hiding errors and trying to start anyway, fixed.
+	* UX: several fixes to the previous work on autoscrolling and window behavior.
+
 2026-03-31 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20260331.1

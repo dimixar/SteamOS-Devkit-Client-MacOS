@@ -175,6 +175,7 @@ def getenv_monkey(key, default=None):
     return os_getenv(key, default)
 os.getenv = getenv_monkey
 
+
 def get_username():
     if platform.system() != 'Windows':
         return os_getenv('USER')
@@ -1135,8 +1136,10 @@ def new_or_ensure_game(args):
 
     gameid = args.name
     cmd = f'python3 ~/devkit-utils/steamos-prepare-upload --gameid {gameid}'
-    if not args.restart_steam:
-        cmd += ' --restart-steam 0'
+    if args.restart_steam:
+        cmd += ' --restart-steam 1'
+    if args.use_mask_unmask:
+        cmd += ' --use-mask-unmask 1'
     (out_text, _, _) = _simple_ssh(ssh, cmd, check_status=True)
     #logger.debug(f'steamos-prepare-upload: {out_text}')
     json_output = json.loads(out_text)

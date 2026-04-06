@@ -199,12 +199,13 @@ class DevkitCommands:
     def register(self, *args):
         return self.executor.submit(self._register, *args)
 
-    def _update_game(self, devkit, restart_steam, gdbserver, select_runtime, steam_play_debug, steam_play_debug_version, *args):
+    def _update_game(self, devkit, restart_steam, use_mask_unmask, gdbserver, select_runtime, steam_play_debug, steam_play_debug_version, *args):
 
         class NewGameArgs:
-            def __init__(self, devkit, restart_steam, title_name, local_folder, delete_extraneous, skip_newer_files, verify_checksums, args_or_cmdline, filter_args, dependencies, cancel_signal):
+            def __init__(self, devkit, restart_steam, use_mask_unmask, title_name, local_folder, delete_extraneous, skip_newer_files, verify_checksums, args_or_cmdline, filter_args, dependencies, cancel_signal):
                 self.machine, self.machine_name_type = devkit.machine_command_args
-                self.restart_steam = restart_steam
+                self.restart_steam = restart_steam      # Valve only
+                self.use_mask_unmask = use_mask_unmask  # Valve only
                 self.http_port = devkit.http_port
                 self.name = title_name
                 self.directory = local_folder
@@ -221,7 +222,7 @@ class DevkitCommands:
                 # An array of name=value entries that will go into the settings file
                 self.set_keyval = []
 
-        new_game_args = NewGameArgs(devkit, restart_steam, *args)
+        new_game_args = NewGameArgs(devkit, restart_steam, use_mask_unmask, *args)
         if select_runtime in (devkit_client.RuntimeOptions.SteamPlay, devkit_client.RuntimeOptions.Proton_Experimental):
             # access via getattr in the low level
             new_game_args.set_keyval = [
@@ -239,7 +240,8 @@ class DevkitCommands:
         if gdbserver:
             new_game_args.set_keyval.append('gdbserver=1')
         if restart_steam and devkit.is_deckard:
-            devkit.client_is_masked = True
+            devkit.client_is_masked = use_mask_unmask
+            devkit.use_mask_unmask = use_mask_unmask
         result = devkit_client.new_or_ensure_game(new_game_args)
         if not result:
             raise Exception("new_or_ensure_game command failed, check console")
@@ -604,6 +606,7 @@ class Devkit:
         # tracking of a masked state for the steam client service on device,
         # so we can avoid situations where an error leaves the client in a disabled state as much as possible
         self.client_is_masked = False
+        self.use_mask_unmask = False
 
     # returns a tri-state as well
     @property
@@ -870,10 +873,14 @@ class ToolWindow:
 
     def on_pressed(self, name, **kwargs):
         if name != self.name:
-            # hide if another tool window is opened, but ignore on_pressed even for subtools (that also come through here)
-            if name in self.toolbar.tool_window_names:
+            # hide if another tool window is opened, avoid various false positives:
+            # - on_pressed event for subtools
+            # - modal windows
+            if name in self.toolbar.tool_window_names and getattr(self, 'modal_wait', None) is None:
+                #logger.debug(f'Hiding tool window {self.name} because {name} was pressed')
                 self.visible = False
             return
+        #logger.debug(f'Showing tool window {self.name} because {self.name} was pressed')
         self.visible = True
         self.focus_trigger = True
 
@@ -1012,7 +1019,6 @@ class ModalWait:
             imgui.set_next_window_position(x, y)
 
         imgui.open_popup(self.title)
-        # Note: tried imgui.WINDOW_ALWAYS_AUTO_RESIZE but could not get a useful behavior out of it
         if imgui.begin_popup_modal(self.title):
             imgui.begin_child('message', imgui.get_window_width(), imgui.get_window_height()-button_offset)
             imgui.input_text_multiline('', self.output_text, -1, imgui.get_window_width(), imgui.get_window_height(), imgui.INPUT_TEXT_READ_ONLY)
@@ -1651,12 +1657,14 @@ class ConsoleWindow(ToolWindow):
             self.autoscroll = v
             self.settings[ConsoleWindow.SETTINGS_NAME] = v
         imgui.begin_child('console')
+        dirty = self.handler.dirty
         text, text_len = self.handler.text_and_len
         line_count = text.count('\n') + 1
-        content_height = line_count * imgui.get_text_line_height() + imgui.get_style().frame_padding.y * 2
+        line_height = imgui.get_text_line_height()
+        content_height = (line_count + 1) * line_height + imgui.get_style().frame_padding.y * 2
         widget_height = max(content_height, imgui.get_window_height())
         imgui.input_text_multiline('', text, -1, imgui.get_window_width(), widget_height, imgui.INPUT_TEXT_READ_ONLY)
-        if self.autoscroll:
+        if self.autoscroll and dirty:
             imgui.set_scroll_y(imgui.get_scroll_max_y())
         imgui.end_child()
         imgui.end()
@@ -1791,6 +1799,7 @@ class UpdateTitle(ToolWindow):
         # valve sideload
         dict[f'{prefix}cmdline_args'] = self.cmdline_args
         dict[f'{prefix}restart_steam'] = self.restart_steam
+        dict[f'{prefix}use_mask_unmask'] = self.use_mask_unmask
         dict[f'{prefix}steam_play_debug'] = self.steam_play_debug
         dict[f'{prefix}steam_play_debug_wait'] = self.steam_play_debug_wait
         dict[f'{prefix}steam_play_debug_version'] = self.steam_play_debug_version
@@ -1825,6 +1834,7 @@ class UpdateTitle(ToolWindow):
             self.sideload_filter_mode = self.settings.get(f'{prefix}sideload_filter_mode', 0)
             # Shall only be True for sideload instances of UpdateTitle
             self.restart_steam = self.settings.get(f'{prefix}restart_steam', True) if self.is_sideload else False
+            self.use_mask_unmask = self.settings.get(f'{prefix}use_mask_unmask', False)
             self.steam_play_debug = self.settings.get(f'{prefix}steam_play_debug', False)
             self.steam_play_debug_wait = self.settings.get(f'{prefix}steam_play_debug_wait', False)
             self.steam_play_debug_version = self.settings.get(f'{prefix}steam_play_debug_version', '2019')
@@ -1854,6 +1864,7 @@ class UpdateTitle(ToolWindow):
         self.sideload_filter_mode = 0
         # Shall only be True for sideload instances of UpdateTitle
         self.restart_steam = self.is_sideload
+        self.use_mask_unmask = False
         self.steam_play_debug = False
         self.steam_play_debug_wait = False
         self.steam_play_debug_version = '2019'
@@ -2211,7 +2222,7 @@ class UpdateTitle(ToolWindow):
         if not self.modal_wait.draw():
             if self.modal_wait.error is None:
                 # the update was a success, bring the focus back to this window, otherwise leave at the status window
-                self.on_pressed(UpdateTitle.BUTTON_NAME)
+                self.toolbar.signal_pressed.emit(name=self.name, selected_devkit=self.toolbar.selected_devkit)
             self.modal_wait = None
 
     def on_ui_cancel_upload(self, **kwargs):
@@ -2254,8 +2265,8 @@ class UpdateTitle(ToolWindow):
             set_480_message()
             self.modal_wait.signal_task_done.connect(set_480_message)
 
-        if self.auto_start:
-            # spins up a new modal wait, which will auto-close
+        # if there is no error, proceed to auto start, which will spawn a new modal wait (that one auto-closes)
+        if self.auto_start and self.modal_wait.error is None:
             self.do_start()
             return
 
@@ -2338,6 +2349,7 @@ class UpdateTitle(ToolWindow):
         self.update_future = self.devkit_commands.update_game(
             self.devkits_window.selected_devkit,
             self.restart_steam,
+            self.use_mask_unmask,
             self.gdbserver,
             self.selected_runtime,
             steam_play_debug_enum,
@@ -2504,7 +2516,8 @@ class DeviceLogs(ToolWindow):
             )
         imgui.begin_child('logs')
         line_count = self.steam_log.count('\n') + 1
-        content_height = line_count * imgui.get_text_line_height() + imgui.get_style().frame_padding.y * 2
+        line_height = imgui.get_text_line_height()
+        content_height = (line_count + 1) * line_height + imgui.get_style().frame_padding.y * 2
         widget_height = max(content_height, imgui.get_window_height())
         imgui.input_text_multiline('', self.steam_log, -1, imgui.get_window_width(), widget_height, imgui.INPUT_TEXT_READ_ONLY)
         if self.scroll_down:
@@ -3438,7 +3451,7 @@ class ImGui_SDL2_Viewport:
         return True
 
     def report_versions(self):
-        logger.info('Valve devkit client UI %s', devkit_client.__version__)
+        logger.info('Public build devkit client UI %s', devkit_client.__version__)
         logger.info('Python %s', platform.python_version())
         logger.info('Using pyimgui %s', imgui.__version__)
         logger.info('Using imgui %s', imgui.get_version())
