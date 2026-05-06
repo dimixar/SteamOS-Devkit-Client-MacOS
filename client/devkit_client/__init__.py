@@ -1140,6 +1140,8 @@ def new_or_ensure_game(args):
         cmd += ' --restart-steam 1'
     if args.use_mask_unmask:
         cmd += ' --use-mask-unmask 1'
+    if args.prevent_auto_repair:
+        cmd += ' --prevent-auto-repair 1'
     (out_text, _, _) = _simple_ssh(ssh, cmd, check_status=True)
     #logger.debug(f'steamos-prepare-upload: {out_text}')
     json_output = json.loads(out_text)
@@ -1284,11 +1286,11 @@ def set_steam_client(args):
     # Supported incoming args.name values:
     # None, 'default' or 'SteamStatus.OS': reset to the default OS client
     # 'SteamStatus.OS_DEV': setup the default OS client in 'dev mode'
-    # 'steam' or 'SteamStatus.SIDE': setup the sideloaded Steam client
+    # 'steam' or 'SteamStatus.SIDELOADED': setup the sideloaded Steam client
     if args.set_config is None or args.set_config == 'default':
         args.set_config = 'SteamStatus.OS'
     elif args.set_config in SIDELOAD_GAMEIDS:
-        args.set_config = 'SteamStatus.SIDE'
+        args.set_config = 'SteamStatus.SIDELOADED'
     logger.info(
         "Setting the steam client for the main session to %r on machine %r",
         args.set_config,

@@ -29,7 +29,7 @@ dependencies = [
     # https://github.com/pyimgui/pyimgui/pull/392
     "imgui[sdl2] @ git+https://github.com/pyimgui/pyimgui.git@5842ee415f9357a9418cc8341d621b6e1e2aaddd",
     "zeroconf",
-    "xdialog>=1.2.0",
+    "xdialog @ git+https://github.com/TTimo/xdialog.git@c55ca29",
 ]
 
 [project.optional-dependencies]

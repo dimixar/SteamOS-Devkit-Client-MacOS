@@ -1,3 +1,11 @@
+2026-05-06 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260506.0
+	* Frame: fix the screenshot functionality (may require latest Frame OS).
+	* UI: fix issues in the custom Steam client arguments support.
+	* Show the hostname for devices added by IP. Helps fortunate developers with many SteamOS devices.
+	* Switch to a custom version of xdialog for folder and file dialogs.
+
 2026-04-03 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20260403.0

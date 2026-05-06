@@ -65,7 +65,8 @@ if __name__ == '__main__':
     output_name = f'devkit-gui-cp3{python_minor}.pyz'
     with tempfile.TemporaryDirectory() as tmpdirname:
         intermediate_path = os.path.join(tmpdirname, output_name)
-        cmd=[ 'shiv',
+        cmd=[ sys.executable,
+            '-m', 'shiv',
             '--site-packages', site_packages_dir,
             '--python', interpreter,
             '--entry-point', 'devkit_client.gui2.main',

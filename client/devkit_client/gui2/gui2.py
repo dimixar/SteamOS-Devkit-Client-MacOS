@@ -199,13 +199,14 @@ class DevkitCommands:
     def register(self, *args):
         return self.executor.submit(self._register, *args)
 
-    def _update_game(self, devkit, restart_steam, use_mask_unmask, gdbserver, select_runtime, steam_play_debug, steam_play_debug_version, *args):
+    def _update_game(self, devkit, restart_steam, use_mask_unmask, prevent_auto_repair, gdbserver, select_runtime, steam_play_debug, steam_play_debug_version, *args):
 
         class NewGameArgs:
-            def __init__(self, devkit, restart_steam, use_mask_unmask, title_name, local_folder, delete_extraneous, skip_newer_files, verify_checksums, args_or_cmdline, filter_args, dependencies, cancel_signal):
+            def __init__(self, devkit, restart_steam, use_mask_unmask, prevent_auto_repair, title_name, local_folder, delete_extraneous, skip_newer_files, verify_checksums, args_or_cmdline, filter_args, dependencies, cancel_signal):
                 self.machine, self.machine_name_type = devkit.machine_command_args
                 self.restart_steam = restart_steam      # Valve only
                 self.use_mask_unmask = use_mask_unmask  # Valve only
+                self.prevent_auto_repair = prevent_auto_repair  # Valve only
                 self.http_port = devkit.http_port
                 self.name = title_name
                 self.directory = local_folder
@@ -222,7 +223,7 @@ class DevkitCommands:
                 # An array of name=value entries that will go into the settings file
                 self.set_keyval = []
 
-        new_game_args = NewGameArgs(devkit, restart_steam, use_mask_unmask, *args)
+        new_game_args = NewGameArgs(devkit, restart_steam, use_mask_unmask, prevent_auto_repair, *args)
         if select_runtime in (devkit_client.RuntimeOptions.SteamPlay, devkit_client.RuntimeOptions.Proton_Experimental):
             # access via getattr in the low level
             new_game_args.set_keyval = [
@@ -632,7 +633,8 @@ class Devkit:
         # Even more verbose and human friendly name
         if self.service_name is not None:
             return '{} ({})'.format(self.service_name, self.zc_listener.address_for_service(self.service_name))
-        return '{}:{}'.format(self.address, self._http_port)
+        _hostname = self.hostname if self.hostname else 'pending'
+        return '{} ({})'.format(_hostname, self.address)
 
     @property
     def machine_command_args(self):
@@ -669,6 +671,10 @@ class Devkit:
     @property
     def osclient_steam_version(self):
         return self.steamos_status.get('steam_osclient_version', None)
+
+    @property
+    def hostname(self):
+        return self.steamos_status.get('hostname', None)
 
     @property
     def os_name(self):
@@ -1110,7 +1116,7 @@ class DevkitsWindow(ToolWindow):
         self.add_by_ip_text = ''
         self.add_by_ip_port = '{}'.format(devkit_client.DEFAULT_DEVKIT_SERVICE_HTTP)
         self.steam_client_args = None
-        self.steam_extra_args = None # only Steam Frame at this time
+        self.frame_osclient_extra_args = None # only Steam Frame OS client
         self.first_draw = True
         # Hook into status updates to refresh the command line arguments
         self.devkit_commands.signal_steamos_status.connect(self.on_steamos_status)
@@ -1182,9 +1188,17 @@ class DevkitsWindow(ToolWindow):
             exit_on_success=True,
         )
 
-    def on_steamos_status(self, devkit, **kwargs):
-        # Let the next tick pull the latest arguments from the selected devkit again (hopefully, the one we got a status for)
+    def _clear_cached(self):
         self.steam_client_args = None
+        self.frame_osclient_extra_args = None
+
+    def on_steamos_status(self, devkit, **kwargs):
+        self._clear_cached()
+
+    def on_selected_devkit(self, kit, **kwargs):
+        # propagate to the toolbar
+        self.toolbar.selected_devkit = kit
+        self._clear_cached()
 
     def _terminate_terminal_process(self, p):
         if p.poll() is not None:
@@ -1514,32 +1528,30 @@ class DevkitsWindow(ToolWindow):
                 else:
                     logger.warning('Current command line arguments for the Steam client not available, falling back to default arguments.')
                     self.steam_client_args = ' '.join(steamos_status['steam_default_args'])
-            if self.steam_extra_args is None:
-                self.steam_extra_args = steamos_status['steam_extra_args']
-                if self.steam_extra_args is None:
-                    self.steam_extra_args = ''
+            if self.frame_osclient_extra_args is None:
+                self.frame_osclient_extra_args = steamos_status['frame_osclient_extra_args'] or ''
             imgui.text(f'{"Arguments":<{ljust}}:')
             imgui.same_line()
             # Check if extra args are at the end of client args
-            if self.steam_extra_args and self.steam_client_args.endswith(self.steam_extra_args):
-                base_args = self.steam_client_args[:-len(self.steam_extra_args)]
+            if self.frame_osclient_extra_args and self.steam_client_args.endswith(self.frame_osclient_extra_args):
+                base_args = self.steam_client_args[:-len(self.frame_osclient_extra_args)]
                 imgui.text(base_args)
                 imgui.same_line(spacing=0)
                 imgui.push_style_color(imgui.COLOR_TEXT, 1.0, 1.0, 0.0)
-                imgui.text(self.steam_extra_args)
+                imgui.text(self.frame_osclient_extra_args)
                 imgui.pop_style_color()
             else:
                 imgui.text(self.steam_client_args)
             imgui.text(f'{"Extra arguments":<{ljust}}:')
             imgui.same_line()
             imgui.push_item_width(60*CHARACTER_WIDTH)
-            changed, s = imgui.input_text('##ExtraArgs', self.steam_extra_args, 1000)
+            changed, s = imgui.input_text('##ExtraArgs', self.frame_osclient_extra_args, 1000)
             imgui.pop_item_width()
             if changed:
-                self.steam_extra_args = s
+                self.frame_osclient_extra_args = s
             imgui.same_line()
             if imgui.button('Apply'):
-                self._set_steam_client('SteamStatus.OS', self.steam_extra_args)
+                self._set_steam_client('SteamStatus.OS', self.frame_osclient_extra_args)
         else:
             if self.steam_client_args is None:
                 if 'steam_current_args' in steamos_status:
@@ -1798,6 +1810,7 @@ class UpdateTitle(ToolWindow):
         dict[f'{prefix}start_command'] = self.start_command
         # valve sideload
         dict[f'{prefix}cmdline_args'] = self.cmdline_args
+        dict[f'{prefix}prevent_auto_repair'] = self.prevent_auto_repair
         dict[f'{prefix}restart_steam'] = self.restart_steam
         dict[f'{prefix}use_mask_unmask'] = self.use_mask_unmask
         dict[f'{prefix}steam_play_debug'] = self.steam_play_debug
@@ -1830,6 +1843,7 @@ class UpdateTitle(ToolWindow):
             self.verify_checksums = self.settings.get(f'{prefix}verify_checksums', False)
             self.start_command = self.settings.get(f'{prefix}start_command', '')
             self.cmdline_args = self.settings.get(f'{prefix}cmdline_args', '')
+            self.prevent_auto_repair = self.settings.get(f'{prefix}prevent_auto_repair', False)
             self.sideload_cmdline_args_mode = self.settings.get(f'{prefix}sideload_cmdline_args_mode', 0)
             self.sideload_filter_mode = self.settings.get(f'{prefix}sideload_filter_mode', 0)
             # Shall only be True for sideload instances of UpdateTitle
@@ -1859,6 +1873,7 @@ class UpdateTitle(ToolWindow):
         self.verify_checksums = False
         self.start_command = ''
         self.cmdline_args = ''
+        self.prevent_auto_repair = False
         # This option only affects Steam sideloaded client uploads, which is a Valve only feature
         self.sideload_cmdline_args_mode = 0
         self.sideload_filter_mode = 0
@@ -2160,7 +2175,7 @@ class UpdateTitle(ToolWindow):
             save_config = True
 
         if self.is_sideload:
-            self.draw_sideload_restart_settings()
+            self.draw_sideload_settings()
         else:
             imgui.text('Auto start:')
             imgui.next_column()
@@ -2350,6 +2365,7 @@ class UpdateTitle(ToolWindow):
             self.devkits_window.selected_devkit,
             self.restart_steam,
             self.use_mask_unmask,
+            self.prevent_auto_repair,
             self.gdbserver,
             self.selected_runtime,
             steam_play_debug_enum,
@@ -3427,15 +3443,14 @@ class ImGui_SDL2_Viewport:
         depth = tga[16]
         assert depth == 32 # RGBA
 
-        # Workaround for https://github.com/py-sdl/py-sdl2/issues/275
-        # SDL_CreateRGBSurfaceWithFormatFrom silently failing when passed a sub-array
-        pixels=tga[18:18+w*h*4]
+        pixels = ctypes.create_string_buffer(tga[18:18+w*h*4])
         icon = sdl2.SDL_CreateRGBSurfaceWithFormatFrom(pixels, w, h, 32, w*4, sdl2.SDL_PIXELFORMAT_ARGB8888)
         assert icon is not None
         assert icon.contents.format.contents.format == sdl2.SDL_PIXELFORMAT_ARGB8888
 
         sdl2.SDL_SetWindowIcon(self.sdl_window, icon)
         sdl2.SDL_FreeSurface(icon)
+        del pixels
 
         self.gl_context = sdl2.SDL_GL_CreateContext(self.sdl_window)
         if self.gl_context is None:
@@ -3461,6 +3476,13 @@ class ImGui_SDL2_Viewport:
 
     def setup(self):
         self.report_versions()
+
+        if platform.system() == 'Windows':
+            # Fix the taskbar icon setup when running via python.exe (dev mode)
+            try:
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('Valve.SteamDeckDevkitClient')
+            except Exception:
+                pass
 
         if platform.system() == 'Linux':
             # Fix startup on wayland - looks like this needs to be set before init
@@ -3822,10 +3844,8 @@ def main():
         toolbar
     )
     devkits_window.setup()
-    def on_selected_devkit(kit, **kwargs):
-        # Notify the toolbar so it can enable/disable buttons that require a kit selected
-        toolbar.selected_devkit = kit
-    devkits_window.signal_selected_devkit.connect(on_selected_devkit)
+    # DevkitsWindow emits this signal in various places, it makes sense to connect and process the common work locally
+    devkits_window.signal_selected_devkit.connect(devkits_window.on_selected_devkit)
 
     devkits_window.signal_selected_devkit.connect(perf_overlay.on_selected_devkit)
 
