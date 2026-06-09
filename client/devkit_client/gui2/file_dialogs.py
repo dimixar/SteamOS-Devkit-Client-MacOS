@@ -1,4 +1,6 @@
 import os
+import sys
+import subprocess
 import logging
 
 import xdialog
@@ -22,3 +24,10 @@ def browse_file(title, current_path='', filetypes=None):
     except Exception as e:
         logger.error(f'File dialog error: {e}')
         return ''
+
+
+def open_folder(path):
+    if sys.platform == 'win32':
+        os.startfile(path)
+    else:
+        subprocess.Popen(['xdg-open', path])

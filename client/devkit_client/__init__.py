@@ -74,7 +74,7 @@ except:
     __version__ = '<undefined>'
 
 # Reserved names for the sideload system
-SIDELOAD_GAMEIDS = [ 'steam', 'steamdeckard'] #, 'steamvrdeckard' ]
+SIDELOAD_GAMEIDS = [ 'steam', 'steamdeckard', 'steamvr', 'steamvrdeckard' ]
 
 # Must match Steam client ESteamPlayDebug
 class SteamPlayDebug(enum.IntEnum):
@@ -118,6 +118,8 @@ STEAMOS_DEVKIT_SERVICE = "_steamos-devkit._tcp"
 LOCAL_DOMAIN = "local"
 DEFAULT_DEVKIT_SERVICE_HTTP = 32000
 
+REMOTE_STEAM_LOGS_PATH = '/home/{login}/.local/share/Steam/logs'
+
 STEAM_DEVKIT_TYPE = STEAMOS_DEVKIT_SERVICE + '.' + LOCAL_DOMAIN + '.'
 ZEROCONF_TIMEOUT = 10000
 
@@ -148,11 +150,39 @@ else:
 RESTART_SESSION = '/usr/bin/steamos-session-select gamescope'
 REBOOT_NOW = '/usr/bin/steamos-polkit-helpers/steamos-reboot-now'
 
+DEVKIT_TOOL_FOLDER = 'devkit-game'
+
 logger = logging.getLogger(__name__)
 
 SUBPROCESS_CREATION_FLAGS = 0
 if platform.system() == 'Windows':
     SUBPROCESS_CREATION_FLAGS = subprocess.CREATE_NO_WINDOW
+
+
+ENV_VAR_PATTERN = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
+
+def parse_env_from_command(command_str):
+    """Parse leading KEY=VALUE environment variable assignments from a command string.
+
+    Returns (env_dict, command_string).
+    Example:
+        >>> parse_env_from_command('PROTON_LOG=1 VKD3D_CONFIG=no_staggered_submit imgui.exe -w 1280')
+        ({'PROTON_LOG': '1', 'VKD3D_CONFIG': 'no_staggered_submit'}, 'imgui.exe -w 1280')
+    """
+    env = {}
+    if not command_str:
+        return env, ''
+    lexer = shlex.shlex(command_str, posix=True)
+    lexer.whitespace_split = True
+    pos = 0
+    for token in lexer:
+        if ENV_VAR_PATTERN.match(token):
+            key, value = token.split('=', 1)
+            env[key] = value
+            pos = lexer.instream.tell()
+        else:
+            break
+    return env, command_str[pos:].lstrip()
 
 
 g_remote_debuggers = None
@@ -174,7 +204,6 @@ def getenv_monkey(key, default=None):
         raise Exception('Never rely on USERNAME out of the environment! Some Windows system do not have it set (?!?). Use get_username instead.')
     return os_getenv(key, default)
 os.getenv = getenv_monkey
-
 
 def get_username():
     if platform.system() != 'Windows':
@@ -771,15 +800,16 @@ class DevkitClient(object):
         localdir,
         user,
         ipaddress,
-        remotedir,
-        delete_extraneous = False, # delete extraneous files on the remote
-        skip_newer_files = False, # leave files with a newer modification time untouched, allows local changes on the remote
-        verify_checksums = False, # force checksum content verification
-        upload = True, # uploading to remote by default
-        extra_cmdline = [], # additional command line parms, typically content filtering
+        remotedir,                  # when upload is False, can be a list of folders to download from the remote side
+        delete_extraneous = False,  # delete extraneous files on the remote (clean upload)
+        skip_newer_files = False,   # leave files with a newer modification time untouched, allowing local changes on the remote to persist
+        verify_checksums = False,   # force checksum content verification
+        upload = True,              # by default we are uploading to the remote (this is our most common use case)
+        extra_cmdline = [],         # additional command line parms, typically for content filtering
     ):
-        '''Folder transfers. Either direction, controlled by the upload parm'''
+        '''Folder transfers. Either direction, controlled by the upload parm.'''
 
+        # Single source transfer
         if not os.path.isdir(localdir):
             raise Exception(f'Source directory does not exist: {localdir}')
         if sys.platform == 'win32':
@@ -815,14 +845,20 @@ class DevkitClient(object):
                 logger.warning('WARNING: combining --update and --checksum in rsync command line - may cause unexpected behavior.')
             cmd += ['--checksum']
         cmd += extra_cmdline
-        # NOTE: we force folder to folder here with the trailing /
-        # makes the function easier to use but limits our ability to pull remote patterns..
-        upload_cmd = [
-            '{}/'.format(localdir.rstrip('/')),
-            '{}@{}:{}/'.format(user, ipaddress, remotedir.rstrip('/')),
-        ]
-        if not upload:
-            upload_cmd.reverse()
+        if isinstance(remotedir, list):
+            if upload:
+                raise Exception('Multiple remote sources only supported for download (upload=False)')
+            upload_cmd = [f'{user}@{ipaddress}:{source.rstrip("/")}' for source in remotedir]
+            upload_cmd.append('{}/'.format(localdir.rstrip('/')))
+        else:
+            # NOTE: we force folder to folder here with the trailing /
+            # makes the function easier to use but limits our ability to pull remote patterns..
+            upload_cmd = [
+                '{}/'.format(localdir.rstrip('/')),
+                '{}@{}:{}/'.format(user, ipaddress, remotedir.rstrip('/')),
+            ]
+            if not upload:
+                upload_cmd.reverse()
         cmd += upload_cmd
         logger.info(shlex.join(cmd))
         self.rsync_process = subprocess.Popen(
@@ -1237,10 +1273,14 @@ def new_or_ensure_game(args):
         else:
             raise Exception('Cannot setup the remote debug tools. Please install the Visual Studio remote debugging tools on your development system.')
 
+    if args.env_vars:
+        logger.info(f'Environment variables to set for {gameid}: {args.env_vars}')
+
     jsonobject = {
         'gameid': gameid,
         'directory': destdir,
         'argv': args.argv,
+        'env': args.env_vars,
         'settings': {},
     }
 
@@ -1262,8 +1302,7 @@ def new_or_ensure_game(args):
         # really, we should stop steam and keep gamescope in a holding pattern before we upload ..
         # we still need to write a few critical files though, let's reproduce the useful bits of game-updated here:
 
-        remote_path, _, _ = _simple_ssh(ssh, f'realpath ~/devkit-game', silent=True, check_status=True)
-        remote_path = remote_path.strip('\n')
+        remote_path = f'/home/{machine.login}/{DEVKIT_TOOL_FOLDER}'
 
         argv_fd, argv_path = tempfile.mkstemp(prefix=f'{gameid}-argv.json', text=True)
         json.dump(jsonobject['argv'], open(argv_path, 'wt'))
@@ -1273,6 +1312,13 @@ def new_or_ensure_game(args):
         sftp = ssh.open_sftp()
         sftp.put(argv_path, str(pathlib.PurePosixPath(remote_path, f'{gameid}-argv.json')))
         sftp.put(settings_path, str(pathlib.PurePosixPath(remote_path, f'{gameid}-settings.json')))
+
+        if args.env_vars:
+            env_fd, env_path = tempfile.mkstemp(prefix=f'{gameid}-env.json', text=True)
+            json.dump(args.env_vars, open(env_path, 'wt'))
+            sftp.put(env_path, str(pathlib.PurePosixPath(remote_path, f'{gameid}-env.json')))
+            os.close(env_fd)
+            os.unlink(env_path)
 
         os.close(argv_fd)
         os.unlink(argv_path)
@@ -1317,28 +1363,27 @@ def sync_logs(args):
         http_port=getattr(args, 'http_port', DEFAULT_DEVKIT_SERVICE_HTTP),
     )
 
-    local_steamlogs_folder = os.path.join(args.local_folder, 'steam_logs')
-    os.makedirs(local_steamlogs_folder, exist_ok=True)
+    # Build list of remote sources in priority order (first wins on conflicts based on my local testing - seems to contradict documentation wut?)
+    # Priority: steamvr_logs > steam_logs > dumps
+    remote_sources = []
+
+    # SteamVR logs first (highest priority if different from Steam logs)
+    steam_logs_path = REMOTE_STEAM_LOGS_PATH.format(login=machine.login)
+    if args.steamvr_logpath and args.steamvr_logpath != steam_logs_path:
+        remote_sources.append(args.steamvr_logpath)
+
+    remote_sources.append(steam_logs_path)
+    remote_sources.append('/tmp/dumps')
+
+    # Per-device folder structure - rsync will create subdirs by remote path basename
+    local_device_folder = os.path.join(args.local_folder, args.device_name)
+    os.makedirs(local_device_folder, exist_ok=True)
 
     client.rsync_transfer(
-        local_steamlogs_folder,
+        local_device_folder,
         machine.login,
         machine.address,
-        f'/home/{machine.login}/.local/share/Steam/logs',
-        delete_extraneous = False,
-        skip_newer_files = False,
-        verify_checksums = False,
-        upload = False,
-    )
-
-    local_minidump_folder = os.path.join(args.local_folder, 'minidump')
-    os.makedirs(local_minidump_folder, exist_ok=True)
-
-    client.rsync_transfer(
-        local_minidump_folder,
-        machine.login,
-        machine.address,
-        '/tmp/dumps',
+        remote_sources,
         delete_extraneous = False,
         skip_newer_files = False,
         verify_checksums = False,
@@ -1629,16 +1674,19 @@ def rgp_capture(args):
 
 
 def config_steam_wrapper_flags(devkit, enable, disable):
+    '''NOTE: This isn't as generic as you think!
+    steam-launch-wrapper only reads a hardcoded set of possible environment variables from this location.
+    '''
     ssh = _open_ssh_for_args(ResolveMachineArgs(devkit))
     _simple_ssh(ssh, 'mkdir -p $XDG_RUNTIME_DIR/steam/env', silent=True, check_status=True)
     if disable:
         for env in disable:
             logger.info(f'Turn off Steam launch flag: {env}')
-            _simple_ssh(ssh, f'rm -f $XDG_RUNTIME_DIR/steam/env/{env}', silent=True, check_status=True)
+            _simple_ssh(ssh, f'rm -f $XDG_RUNTIME_DIR/steam/env/{shlex.quote(env)}', silent=True, check_status=True)
     if enable:
         for (k,v) in enable.items():
             logger.info(f'Set Steam launch flag: {k}={v}')
-            _simple_ssh(ssh, f'echo {v} > $XDG_RUNTIME_DIR/steam/env/{k}', silent=True, check_status=True)
+            _simple_ssh(ssh, f'echo {shlex.quote(str(v))} > $XDG_RUNTIME_DIR/steam/env/{shlex.quote(k)}', silent=True, check_status=True)
     return (enable, disable)
 
 
@@ -1649,6 +1697,8 @@ def restart_session(args):
         (_, _, exit_status) = _simple_ssh(ssh, 'systemctl --user unmask steam ; systemctl --user restart steam')
     else:
         _simple_ssh(ssh, RESTART_SESSION, check_status=True)
+
+
 
 
 def screenshot(args):

@@ -29,6 +29,39 @@ import functools
 import tempfile
 import contextlib
 
+# must match in steamos-get-status
+class SteamStatus(enum.Enum):
+    NOT_RUNNING = 0
+    ERROR = 1
+    OS = 2
+    OS_DEV = 3
+    SIDELOADED = 4
+
+    @classmethod
+    def from_string(cls, status_str):
+        if not status_str:
+            return cls.ERROR
+        try:
+            if '.' in status_str:
+                name = status_str.split('.')[-1]
+            else:
+                name = status_str
+            return cls[name]
+        except KeyError:
+            return cls.ERROR
+
+    @property
+    def description(self):
+        DESCRIPTIONS = {
+            SteamStatus.NOT_RUNNING: 'not running',
+            SteamStatus.OS: 'OS client',
+            SteamStatus.OS_DEV: 'OS client dev mode',
+            SteamStatus.SIDELOADED: 'sideloaded client',
+            SteamStatus.ERROR: 'error',
+        }
+        return DESCRIPTIONS[self]
+
+
 if platform.system() == 'Windows':
     import winreg
 
@@ -48,7 +81,7 @@ import zeroconf
 
 from devkit_client.icon import ICON_FILENAME
 
-from devkit_client.gui2.file_dialogs import browse_directory, browse_file
+from devkit_client.gui2.file_dialogs import browse_directory, browse_file, open_folder
 
 CHARACTER_WIDTH = 8
 CHARACTER_HEIGHT = 14 # e.g. a line of text
@@ -202,7 +235,7 @@ class DevkitCommands:
     def _update_game(self, devkit, restart_steam, use_mask_unmask, prevent_auto_repair, gdbserver, select_runtime, steam_play_debug, steam_play_debug_version, *args):
 
         class NewGameArgs:
-            def __init__(self, devkit, restart_steam, use_mask_unmask, prevent_auto_repair, title_name, local_folder, delete_extraneous, skip_newer_files, verify_checksums, args_or_cmdline, filter_args, dependencies, cancel_signal):
+            def __init__(self, devkit, restart_steam, use_mask_unmask, prevent_auto_repair, title_name, local_folder, delete_extraneous, skip_newer_files, verify_checksums, args_or_cmdline, filter_args, dependencies, cancel_signal, env_vars):
                 self.machine, self.machine_name_type = devkit.machine_command_args
                 self.restart_steam = restart_steam      # Valve only
                 self.use_mask_unmask = use_mask_unmask  # Valve only
@@ -222,6 +255,7 @@ class DevkitCommands:
                 self.cancel_signal = cancel_signal
                 # An array of name=value entries that will go into the settings file
                 self.set_keyval = []
+                self.env_vars = env_vars
 
         new_game_args = NewGameArgs(devkit, restart_steam, use_mask_unmask, prevent_auto_repair, *args)
         if select_runtime in (devkit_client.RuntimeOptions.SteamPlay, devkit_client.RuntimeOptions.Proton_Experimental):
@@ -299,6 +333,8 @@ class DevkitCommands:
                 self.machine, self.machine_name_type = devkit.machine_command_args
                 self.http_port = devkit.http_port
                 self.local_folder = logs_folder
+                self.device_name = devkit.name
+                self.steamvr_logpath = devkit.steamvr_logpath
 
         sync_logs_args = SyncLogsArgs(devkit, logs_folder)
         devkit_client.sync_logs(sync_logs_args)
@@ -373,6 +409,7 @@ class DevkitCommands:
 
     def restart_session(self, devkit):
         return self.executor.submit(self._restart_session, devkit)
+
 
     def _screenshot(self, *args):
 
@@ -645,6 +682,10 @@ class Devkit:
     @property
     def is_deckard(self):
         return self.steamos_status.get('is_deckard', False)
+
+    @property
+    def steamvr_logpath(self):
+        return self.steamos_status.get('steamvr_logpath', None)
 
     @property
     def http_port(self):
@@ -1521,6 +1562,10 @@ class DevkitsWindow(ToolWindow):
         imgui.push_item_width(30*CHARACTER_WIDTH)
         imgui.text(steamos_status['steam_status_description'])
         imgui.pop_item_width()
+        status_lookup = steamos_status.get('steam_status')
+        if SteamStatus.from_string(status_lookup).value <= SteamStatus.ERROR.value:
+            # Don't render arguments if there's a problem with the steam client
+            return
         if self.selected_devkit.is_deckard:
             if self.steam_client_args is None:
                 if 'steam_current_args' in steamos_status:
@@ -1533,12 +1578,15 @@ class DevkitsWindow(ToolWindow):
             imgui.text(f'{"Arguments":<{ljust}}:')
             imgui.same_line()
             # Check if extra args are at the end of client args
-            if self.frame_osclient_extra_args and self.steam_client_args.endswith(self.frame_osclient_extra_args):
-                base_args = self.steam_client_args[:-len(self.frame_osclient_extra_args)]
+            # steam_client_args may carry the extra arguments at the end, strip if necessary
+            committed_extra = steamos_status['frame_osclient_extra_args'] or ''
+            assert isinstance(self.steam_client_args, str)
+            if committed_extra and self.steam_client_args.endswith(committed_extra):
+                base_args = self.steam_client_args[:-(len(committed_extra)+1)]
                 imgui.text(base_args)
                 imgui.same_line(spacing=0)
                 imgui.push_style_color(imgui.COLOR_TEXT, 1.0, 1.0, 0.0)
-                imgui.text(self.frame_osclient_extra_args)
+                imgui.text(' ' + committed_extra)
                 imgui.pop_style_color()
             else:
                 imgui.text(self.steam_client_args)
@@ -1775,6 +1823,7 @@ class UpdateTitle(ToolWindow):
         self.devkits_window = devkits_window
         self.settings = settings
         self.is_sideload = is_sideload
+        self.is_steamvr_config = False
         self.client_api = client_api
         self.client_api.signal_title_settings.connect(self.on_title_settings)
         self.client_api.signal_build_success.connect(self.on_build_success)
@@ -2130,7 +2179,10 @@ class UpdateTitle(ToolWindow):
         imgui.next_column()
 
         if self.is_sideload:
-            self.draw_sideload_filtering()
+            if self.is_steamvr_config:
+                self.draw_steamvr_settings()
+            else:
+                self.draw_steam_settings()
         else:
             self.draw_title_filtering()
 
@@ -2153,29 +2205,30 @@ class UpdateTitle(ToolWindow):
             # do not allow both options at the same time, it would still skip newer files and that's confusing
             self.skip_newer_files = False
         imgui.next_column()
-
         if self.is_sideload:
-            self.draw_sideload_cmdline_args()
+            if not self.is_steamvr_config:
+                self.draw_sideload_cmdline_args()
         else:
             self.draw_title_start_command()
-
         # sideload doesn't use Steam Play
         if not self.is_sideload:
             self.draw_title_runtime()
-
-        if self.is_sideload:
+        if self.is_sideload and not self.is_steamvr_config:
             self.draw_sideload_gdb_settings()
-
-        imgui.text('Auto upload:')
-        imgui.next_column()
-        clicked, v = imgui.checkbox('Auto upload upon build success notification', self.auto_upload)
-        imgui.next_column()
-        if clicked:
-            self.auto_upload = v
-            save_config = True
-
+        # FIXME: auto upload for SteamVR sideload - docker build script does not support posting events yet
+        if not (self.is_sideload and self.is_steamvr_config):
+            imgui.text('Auto upload:')
+            imgui.next_column()
+            clicked, v = imgui.checkbox('Auto upload upon build success notification', self.auto_upload)
+            imgui.next_column()
+            if clicked:
+                self.auto_upload = v
+                save_config = True
         if self.is_sideload:
-            self.draw_sideload_settings()
+            if self.is_steamvr_config:
+                self.draw_steamvr_upload_settings()
+            else:
+                self.draw_sideload_settings()
         else:
             imgui.text('Auto start:')
             imgui.next_column()
@@ -2310,7 +2363,7 @@ class UpdateTitle(ToolWindow):
             self.modal_wait = ModalWait(
                 self.viewport,
                 self.toolbar,
-                'Source folder for upload is misconfigured',
+                'Local folder for upload is misconfigured',
                 failed_future,
             )
             return
@@ -2348,6 +2401,7 @@ class UpdateTitle(ToolWindow):
         if self.selected_runtime in (devkit_client.RuntimeOptions.SteamPlay, devkit_client.RuntimeOptions.Proton_Experimental) and self.steam_play_debug:
             steam_play_debug_enum = SteamPlayDebug.Wait if self.steam_play_debug_wait else SteamPlayDebug.Start
         args_or_cmdline = None
+        env_vars = {}
         if self.is_sideload:
             # sideload uses cmdline_args
             if self.sideload_cmdline_args_mode == 0:
@@ -2360,7 +2414,11 @@ class UpdateTitle(ToolWindow):
                 args_or_cmdline = [self.cmdline_args]
         else:
             # devkit title uploads use start_command
-            args_or_cmdline = [self.start_command]
+            # parse leading KEY=VALUE environment variable assignments out of the command string
+            env_vars, true_command = devkit_client.parse_env_from_command(self.start_command)
+            if env_vars:
+                logger.info(f'Parsed environment variables from start command: {env_vars}')
+            args_or_cmdline = [true_command]
         self.update_future = self.devkit_commands.update_game(
             self.devkits_window.selected_devkit,
             self.restart_steam,
@@ -2378,7 +2436,8 @@ class UpdateTitle(ToolWindow):
             args_or_cmdline,
             filter_args,
             self.deps,
-            self.cancel_signal
+            self.cancel_signal,
+            env_vars
             )
         self.result_message = None
         self.modal_wait = ModalWait(
@@ -2480,7 +2539,7 @@ class RefreshStatus:
 
 class DeviceLogs(ToolWindow):
     BUTTON_NAME = 'Device Logs'
-    LOGS_FOLDER_KEY = 'DeviceLogs.logs_folder'
+    LOGS_FOLDER_KEY = 'DeviceLogs.logs_folder.v2'
 
     def __init__(self, devkit_commands, devkits_window, settings, *args):
         super(DeviceLogs, self).__init__(self.BUTTON_NAME, *args)
@@ -2498,7 +2557,7 @@ class DeviceLogs(ToolWindow):
         if self.LOGS_FOLDER_KEY in self.settings:
             self.logs_folder = self.settings[self.LOGS_FOLDER_KEY]
         else:
-            self.logs_folder = str(pathlib.Path(os.path.expanduser('~/.devkit-client-gui/logs')))
+            self.logs_folder = str(pathlib.Path(os.path.expanduser('~/.devkit-client-gui')))
 
     def tick(self, visible):
         imgui.begin(self.BUTTON_NAME, False, imgui.WINDOW_NO_COLLAPSE | imgui.WINDOW_NO_MOVE | imgui.WINDOW_NO_RESIZE)
@@ -2530,6 +2589,11 @@ class DeviceLogs(ToolWindow):
                 self.sync_future,
                 exit_on_success=True,
             )
+        imgui.same_line()
+        if imgui.button('Open Folder'):
+            devkit = self.devkits_window.selected_devkit
+            if devkit is not None:
+                open_folder(os.path.join(self.logs_folder, devkit.name))
         imgui.begin_child('logs')
         line_count = self.steam_log.count('\n') + 1
         line_height = imgui.get_text_line_height()
@@ -2549,7 +2613,21 @@ class DeviceLogs(ToolWindow):
             self.reload_logs()
 
     def reload_logs(self):
-        steam_log_path = os.path.join(self.logs_folder, 'steam_logs', 'console-linux.txt')
+        devkit = self.devkits_window.selected_devkit
+        if devkit is None:
+            logger.warning('No device selected for loading logs')
+            return
+
+        # Per-device folder structure: {logs_folder}/{device_name}/logs/
+        device_logs_folder = os.path.join(self.logs_folder, devkit.name, 'logs')
+
+        # Steam Frame/Deckard uses steam_output.log, others use console-linux.txt
+        if devkit.is_deckard:
+            log_filename = 'steam_output.log'
+        else:
+            log_filename = 'console-linux.txt'
+
+        steam_log_path = os.path.join(device_logs_folder, log_filename)
         if not os.path.exists(steam_log_path):
             logger.warning('Devkit log does not exist: %r', steam_log_path)
             return
