@@ -861,6 +861,7 @@ class Toolbar:
         self.signal_pressed = signalslot.Signal(args = ['name'])
         self.selected_devkit = None
         self.tool_window_names = set()
+        self.modal_dialog = None
 
     @property
     def is_devkit_selected(self):
@@ -894,6 +895,9 @@ class Toolbar:
         for button_name in pressed_buttons:
             # Signal needs to be fired outside of imgui begin/end blocks so draws can be done in the handlers
             self.signal_pressed.emit(name=button_name, selected_devkit=self.selected_devkit)
+        if self.modal_dialog is not None:
+            if not self.modal_dialog.draw():
+                self.modal_dialog = None
 
     def focus_console(self):
         self.signal_pressed.emit(name=ConsoleWindow.BUTTON_NAME, selected_devkit=self.selected_devkit)
@@ -920,10 +924,7 @@ class ToolWindow:
 
     def on_pressed(self, name, **kwargs):
         if name != self.name:
-            # hide if another tool window is opened, avoid various false positives:
-            # - on_pressed event for subtools
-            # - modal windows
-            if name in self.toolbar.tool_window_names and getattr(self, 'modal_wait', None) is None:
+            if name in self.toolbar.tool_window_names:
                 #logger.debug(f'Hiding tool window {self.name} because {name} was pressed')
                 self.visible = False
             return
@@ -955,7 +956,7 @@ class ToolWindow:
         '''Show a modal error dialog to the user'''
         failed_future = concurrent.futures.Future()
         failed_future.set_exception(Exception(error_message))
-        self.modal_wait = ModalWait(
+        self.toolbar.modal_dialog = ModalWait(
             self.viewport,
             self.toolbar,
             title,
@@ -1033,7 +1034,7 @@ class ModalWait:
                 except Exception as e:
                     self._error = e
                     devkit_client.log_exception(e)
-                    # Bring up the status window whenever a modal dialog hits an error
+                    # FIXME: is this appropriate? jumping to the console any time we process an exception? I suspect not
                     self.toolbar.focus_console()
                 self.signal_task_done.emit()
             if not self._override_output_text is None:
@@ -1152,7 +1153,6 @@ class DevkitsWindow(ToolWindow):
         self._selected_devkit_name = None
         # Keep the same devkit selected across application restarts
         self.preferred_devkit_name = None
-        self.modal_wait = None
         self.signal_selected_devkit = signalslot.Signal(args=['devkit'])
         self.add_by_ip_text = ''
         self.add_by_ip_port = '{}'.format(devkit_client.DEFAULT_DEVKIT_SERVICE_HTTP)
@@ -1221,7 +1221,7 @@ class DevkitsWindow(ToolWindow):
             True,                   # wait
             False,                  # we never set gdbserver debug from the devkits window
         )
-        self.modal_wait = ModalWait(
+        self.toolbar.modal_dialog = ModalWait(
             self.viewport,
             self.toolbar,
             f'Changing the Steam client config on {self.selected_devkit.name!r}',
@@ -1258,14 +1258,14 @@ class DevkitsWindow(ToolWindow):
 
     def register_kit(self, kit):
         register_future = kit.register()
-        self.modal_wait = ModalWait(
+        self.toolbar.modal_dialog = ModalWait(
             self.viewport,
             self.toolbar,
             'Registering with devkit {!r}'.format(kit.name),
             register_future,
             exit_on_success=True
         )
-        self.modal_wait.override_output_text = 'Please approve pairing on the device...'
+        self.toolbar.modal_dialog.override_output_text = 'Please approve pairing on the device...'
 
     def tick(self, visible):
         # === logic tick ===============================================================
@@ -1310,7 +1310,7 @@ class DevkitsWindow(ToolWindow):
             except Exception as e:
                 failed_future = concurrent.futures.Future()
                 failed_future.set_exception(e)
-                self.modal_wait = ModalWait(
+                self.toolbar.modal_dialog = ModalWait(
                     self.viewport,
                     self.toolbar,
                     'ERROR',
@@ -1456,7 +1456,7 @@ class DevkitsWindow(ToolWindow):
                     if not kit.user_password_is_set:
                         description += f' - user password is not set'
 
-                    clicked, _ = imgui.checkbox(description, kit.name == self._selected_devkit_name)
+                    clicked, _ = imgui.checkbox(f'{description}##{kit.name}', kit.name == self._selected_devkit_name)
                     if clicked:
                         self._selected_devkit_name = kit.name
                         self.signal_selected_devkit.emit(kit=kit)
@@ -1466,7 +1466,7 @@ class DevkitsWindow(ToolWindow):
 
                     if kit.added_by_ip:
                         imgui.same_line()
-                        if imgui.button('Forget IP kit##online_{counter}'):
+                        if imgui.button(f'Forget IP kit##online_{counter}'):
                             kit.forget_added_by_ip()
                             del self.devkits[kit.name]
                             # end the draw frame early in case we invalidated the active devkit
@@ -1525,7 +1525,7 @@ class DevkitsWindow(ToolWindow):
                                 apply_session,
                                 True # wait
                             )
-                            self.modal_wait = ModalWait(
+                            self.toolbar.modal_dialog = ModalWait(
                                 self.viewport,
                                 self.toolbar,
                                 f'Changing session on {self.selected_devkit.name!r}',
@@ -1550,11 +1550,6 @@ class DevkitsWindow(ToolWindow):
                         # not supported on Steam Frame
                         continue
                     subtool.devkits_window_draw(self.selected_devkit)
-
-        if self.modal_wait is None:
-            return
-        if not self.modal_wait.draw():
-            self.modal_wait = None
 
     def steam_client_draw(self, steamos_status, ljust):
         imgui.text(f'{"Steam client":<{ljust}}:')
@@ -1736,17 +1731,13 @@ class SubTool:
         self.viewport = viewport
         self.toolbar = toolbar
         self.settings = settings
-        self.modal_wait = None
 
     def setup(self):
         self.viewport.signal_draw.connect(self.on_draw)
         self.toolbar.signal_pressed.connect(self.on_pressed)
 
     def on_draw(self, **kwargs):
-        if self.modal_wait is None:
-            return
-        if not self.modal_wait.draw():
-            self.modal_wait = None
+        pass
 
     def on_pressed(self, **kwargs):
         pass
@@ -1765,6 +1756,7 @@ class ListTitles(SubTool):
             'Titles deployed on {!r}:'.format(selected_devkit.name),
             self.list_games_future
             )
+        self.toolbar.modal_dialog = self.modal_wait
         self.modal_wait.signal_task_done.connect(self.on_list_done)
 
     def on_list_done(self, **kwargs):
@@ -2215,15 +2207,13 @@ class UpdateTitle(ToolWindow):
             self.draw_title_runtime()
         if self.is_sideload and not self.is_steamvr_config:
             self.draw_sideload_gdb_settings()
-        # FIXME: auto upload for SteamVR sideload - docker build script does not support posting events yet
-        if not (self.is_sideload and self.is_steamvr_config):
-            imgui.text('Auto upload:')
-            imgui.next_column()
-            clicked, v = imgui.checkbox('Auto upload upon build success notification', self.auto_upload)
-            imgui.next_column()
-            if clicked:
-                self.auto_upload = v
-                save_config = True
+        imgui.text('Auto upload:')
+        imgui.next_column()
+        clicked, v = imgui.checkbox('Auto upload upon build success notification', self.auto_upload)
+        imgui.next_column()
+        if clicked:
+            self.auto_upload = v
+            save_config = True
         if self.is_sideload:
             if self.is_steamvr_config:
                 self.draw_steamvr_upload_settings()
@@ -2250,7 +2240,7 @@ class UpdateTitle(ToolWindow):
             if re.fullmatch(GAMEID_ALLOWED_PATTERN, self.title_name) is None:
                 failed_future = concurrent.futures.Future()
                 failed_future.set_exception(Exception(f'Title name {self.title_name!r} must match pattern {GAMEID_ALLOWED_PATTERN}'))
-                self.modal_wait = ModalWait(
+                self.toolbar.modal_dialog = ModalWait(
                     self.viewport,
                     self.toolbar,
                     'ERROR',
@@ -2284,18 +2274,9 @@ class UpdateTitle(ToolWindow):
         if do_start:
             self.do_start()
 
-        if self.modal_wait is None:
-            return
-        # updating
-        if not self.modal_wait.draw():
-            if self.modal_wait.error is None:
-                # the update was a success, bring the focus back to this window, otherwise leave at the status window
-                self.toolbar.signal_pressed.emit(name=self.name, selected_devkit=self.toolbar.selected_devkit)
-            self.modal_wait = None
-
     def on_ui_cancel_upload(self, **kwargs):
         # signal emitted by the UI to request transfer cancel, emit back to the low level
-        logger.info('Cancelling upload operation')
+        logger.info('Received upload cancel request')
         self.cancel_signal.emit()
         if self.pending_upload_names:
             logger.info(f'Clearing pending upload queue: {self.pending_upload_names}')
@@ -2328,6 +2309,7 @@ class UpdateTitle(ToolWindow):
                 'Installing Steamworks SDK example AppID 480 (Spacewars)',
                 install_480_future,
             )
+            self.toolbar.modal_dialog = self.modal_wait
             def set_480_message(**kwargs):
                 self.modal_wait.override_output_text = 'Please follow instructions on your device to install the test app and try again.'
             set_480_message()
@@ -2360,7 +2342,7 @@ class UpdateTitle(ToolWindow):
         if not os.path.isdir(self.local_folder):
             failed_future = concurrent.futures.Future()
             failed_future.set_exception(Exception(f'"{self.local_folder}" is not a valid folder!\n\nMake sure "Local Folder" is set in the "Title Upload" tab.'))
-            self.modal_wait = ModalWait(
+            self.toolbar.modal_dialog = ModalWait(
                 self.viewport,
                 self.toolbar,
                 'Local folder for upload is misconfigured',
@@ -2454,7 +2436,12 @@ class UpdateTitle(ToolWindow):
             )
         self.modal_wait.cancel_signal.connect(self.on_ui_cancel_upload)
         self.modal_wait.signal_task_done.connect(self.on_upload_done)
+        def on_upload_dismiss(**kwargs):
+            if self.modal_wait is not None and self.modal_wait.error is None:
+                self.toolbar.signal_pressed.emit(name=self.name, selected_devkit=self.toolbar.selected_devkit)
+        self.modal_wait.signal_task_dismiss.connect(on_upload_dismiss)
         self.toolbar.focus_console()
+        self.toolbar.modal_dialog = self.modal_wait
 
     def do_start(self):
         selected_devkit = self.devkits_window.selected_devkit
@@ -2462,7 +2449,7 @@ class UpdateTitle(ToolWindow):
             selected_devkit,
             self.title_name,
         )
-        self.modal_wait = ModalWait(
+        self.toolbar.modal_dialog = ModalWait(
             self.viewport,
             self.toolbar,
             f'Starting {self.title_name} on {selected_devkit.name}',
@@ -2510,10 +2497,8 @@ class RefreshStatus:
         self.devkits_window = devkits_window
         self.viewport = viewport
         self.toolbar = toolbar
-        self.modal_wait = None
 
     def setup(self):
-        self.viewport.signal_draw.connect(self.on_draw)
         self.toolbar.signal_pressed.connect(self.on_pressed)
 
     def on_pressed(self, name , **kwargs):
@@ -2523,19 +2508,13 @@ class RefreshStatus:
         kwargs.get('selected_devkit', self.devkits_window.selected_devkit)
         devkit = self.devkits_window.selected_devkit
         status_future = self.devkit_commands.steamos_get_status(devkit)
-        self.modal_wait = ModalWait(
+        self.toolbar.modal_dialog = ModalWait(
             self.viewport,
             self.toolbar,
             f'Refresh SteamOS status on {devkit.name!r}',
             status_future,
             exit_on_success=True
         )
-
-    def on_draw(self, **kwargs):
-        if self.modal_wait is None:
-            return
-        if not self.modal_wait.draw():
-            self.modal_wait = None
 
 class DeviceLogs(ToolWindow):
     BUTTON_NAME = 'Device Logs'
@@ -2589,6 +2568,8 @@ class DeviceLogs(ToolWindow):
                 self.sync_future,
                 exit_on_success=True,
             )
+            self.modal_wait.signal_task_dismiss.connect(lambda **kwargs: self.reload_logs())
+            self.toolbar.modal_dialog = self.modal_wait
         imgui.same_line()
         if imgui.button('Open Folder'):
             devkit = self.devkits_window.selected_devkit
@@ -2605,12 +2586,6 @@ class DeviceLogs(ToolWindow):
             self.scroll_down = False
         imgui.end_child()
         imgui.end()
-
-        if self.modal_wait is None:
-            return
-        if not self.modal_wait.draw():
-            self.modal_wait = None
-            self.reload_logs()
 
     def reload_logs(self):
         devkit = self.devkits_window.selected_devkit
@@ -2669,7 +2644,7 @@ class CEFConsole(SubTool):
 
         # forcing a refresh so have accurate status is better than risking an out of date steam client restart
         status_future = self.devkit_commands.steamos_get_status(selected_devkit)
-        self.modal_wait = ModalWait(
+        self.toolbar.modal_dialog = ModalWait(
             self.viewport,
             self.toolbar,
             f'Refresh device status {selected_devkit.name!r}',
@@ -2691,14 +2666,14 @@ class CEFConsole(SubTool):
 
             if not selected_devkit.cef_debugging_enabled:
                 enable_cef_debugging_future = self.devkit_commands.enable_cef_debugging(selected_devkit)
-                self.modal_wait = ModalWait(
+                self.toolbar.modal_dialog = ModalWait(
                     self.viewport,
                     self.toolbar,
                     f'Enable CEF console on {selected_devkit.name!r}',
                     enable_cef_debugging_future,
                     exit_on_success=True
                 )
-                self.modal_wait.override_output_text = 'Enabling CEF console - the Steam client will restart'
+                self.toolbar.modal_dialog.override_output_text = 'Enabling CEF console - the Steam client will restart'
                 # delay opening chrome a bit
                 def open_cef_console(_):
                     f = self.devkit_commands.open_cef_console(selected_devkit)
@@ -2785,7 +2760,7 @@ class Screenshot(SubTool):
                 self.settings[self.TIMESTAMP_KEY],
                 xprop
                 )
-            self.modal_wait = ModalWait(
+            self.toolbar.modal_dialog = ModalWait(
                 self.viewport,
                 self.toolbar,
                 f'Capturing Screenshot from {selected_devkit.name}',
@@ -2833,7 +2808,7 @@ class PerfOverlay(SubTool):
         if clicked:
             self.draw_perf_overlay = v
             cmd_future = self.devkit_commands.simple_command(selected_devkit, ['mangohudctl', 'set', 'no_display', 'false' if self.draw_perf_overlay else 'true'])
-            self.modal_wait = ModalWait(
+            self.toolbar.modal_dialog = ModalWait(
                 self.viewport,
                 self.toolbar,
                 'Change performance overlay drawing',
@@ -2857,6 +2832,7 @@ class PerfOverlay(SubTool):
                         download_logs_future,
                         exit_on_success=True,
                     )
+                    self.toolbar.modal_dialog = self.modal_wait
                 stop_log_future.add_done_callback(download_logs)
                 self.modal_wait = ModalWait(
                     self.viewport,
@@ -2865,6 +2841,7 @@ class PerfOverlay(SubTool):
                     stop_log_future,
                     exit_on_success=True,
                 )
+                self.toolbar.modal_dialog = self.modal_wait
             else:
                 self.devkit_commands.simple_command(selected_devkit, ['mangohudctl', 'set', 'log_session', 'true'])
                 self.log_perf_data = True
@@ -2952,7 +2929,7 @@ class GPUTrace(SubTool):
                 self.settings[self.LAUNCH_KEY],
                 self.settings[self.GPUVIS_KEY]
                 )
-            self.modal_wait = ModalWait(
+            self.toolbar.modal_dialog = ModalWait(
                 self.viewport,
                 self.toolbar,
                 f'Capturing system trace from {selected_devkit.name}',
@@ -3032,6 +3009,7 @@ class RGPCapture(SubTool):
                 task_future,
                 exit_on_success=True,
             )
+            self.toolbar.modal_dialog = self.modal_wait
 
 
 class RenderDocCapture(SubTool):
@@ -3103,7 +3081,7 @@ class RenderDocCapture(SubTool):
                     selected_devkit,
                     disable = [ 'ENABLE_VULKAN_RENDERDOC_CAPTURE' ]
                 )
-            self.modal_wait = ModalWait(
+            self.toolbar.modal_dialog = ModalWait(
                 self.viewport,
                 self.toolbar,
                 ( 'Enable' if v else 'Disable' ) + f' RenderDoc Vulkan capture layer on {selected_devkit.name}',
@@ -3119,7 +3097,7 @@ class RenderDocCapture(SubTool):
         if changed:
             enable = not replay_server_running
             toggle_future = self.devkit_commands.set_renderdoc_replay(selected_devkit, enable)
-            self.modal_wait = ModalWait(
+            self.toolbar.modal_dialog = ModalWait(
                 self.viewport,
                 self.toolbar,
                 f'{"Starting" if enable else "Stopping"} RenderDoc replay server on {selected_devkit.name}',
@@ -3136,7 +3114,7 @@ class RenderDocCapture(SubTool):
                 failed_future.set_exception(
                     Exception('Please install qrenderdoc - make sure it is in PATH on Linux.')
                 )
-                self.modal_wait = ModalWait(
+                self.toolbar.modal_dialog = ModalWait(
                     self.viewport,
                     self.toolbar, 'Error',
                     failed_future
@@ -3187,7 +3165,7 @@ class ProtonLogs(SubTool):
                 enable = enable_dict,
                 disable = disable_list
             )
-        self.modal_wait = ModalWait(
+        self.toolbar.modal_dialog = ModalWait(
             self.viewport,
             self.toolbar,
             f'Apply Proton log settings on {selected_devkit.name}',
@@ -3236,7 +3214,7 @@ class ProtonLogs(SubTool):
                 self.settings[self.FOLDER_KEY],
                 ['--include=steam-*.log', '--exclude=*']
             )
-            self.modal_wait = ModalWait(
+            self.toolbar.modal_dialog = ModalWait(
                 self.viewport,
                 self.toolbar,
                 f'Download Proton logs from {selected_devkit.name}',
@@ -3309,7 +3287,7 @@ class ControllerConfigs(SubTool):
                 self.settings[self.GAMEID_KEY],
                 self.settings[self.FOLDER_KEY],
             )
-            self.modal_wait = ModalWait(
+            self.toolbar.modal_dialog = ModalWait(
                 self.viewport,
                 self.toolbar,
                 'Retrieving controller configuration from {}'.format(selected_devkit.name),
@@ -3360,7 +3338,7 @@ class DeleteTitle(SubTool):
                     # bit of an odd pattern for showing an error, could be factored into a utility
                     failed_future = concurrent.futures.Future()
                     failed_future.set_exception(Exception(f'Title name {s!r} must match {GAMEID_ALLOWED_PATTERN}'))
-                    self.modal_wait = ModalWait(
+                    self.toolbar.modal_dialog = ModalWait(
                         self.viewport,
                         self.toolbar,
                         'ERROR',
@@ -3373,7 +3351,7 @@ class DeleteTitle(SubTool):
                 self.settings[self.DELETE_ALL_KEY],
                 self.settings[self.RESET_STEAM_KEY],
             )
-            self.modal_wait = ModalWait(
+            self.toolbar.modal_dialog = ModalWait(
                 self.viewport,
                 self.toolbar,
                 f'Deleting uploaded titles from {selected_devkit.name}',
@@ -3389,7 +3367,7 @@ class RestartSession(SubTool):
         if name != self.BUTTON_NAME:
             return
         task_future = self.devkit_commands.restart_session(selected_devkit)
-        self.modal_wait = ModalWait(
+        self.toolbar.modal_dialog = ModalWait(
             self.viewport,
             self.toolbar,
             f'Restarting session on {selected_devkit.name}',
@@ -3405,7 +3383,7 @@ class BrowseFiles(SubTool):
         if name != self.BUTTON_NAME:
             return
         spawn_future = self.devkit_commands.browse_files(selected_devkit)
-        self.modal_wait = ModalWait(
+        self.toolbar.modal_dialog = ModalWait(
             self.viewport,
             self.toolbar,
             'Starting FileZilla',
@@ -3738,9 +3716,11 @@ class APIHandler(http.server.BaseHTTPRequestHandler):
             event = json.loads(post_data)
             logger.info('received an event: %r', event)
             name = None
+            arch = None
             try:
                 if (event['type'] == 'build' and event['status'] == 'success'):
                     name = event['name']
+                    arch = event.get('arch')
             except Exception:
                 pass
             if name is None:
@@ -3749,7 +3729,7 @@ class APIHandler(http.server.BaseHTTPRequestHandler):
                 self.send_error(http.HTTPStatus.BAD_REQUEST, msg)
                 return
             try:
-                client_api.signal_build_success.emit(name=name)
+                client_api.signal_build_success.emit(name=name, arch=arch)
             except Exception as e:
                 msg = f'processing failed: {e!r}'
                 logger.error(msg)

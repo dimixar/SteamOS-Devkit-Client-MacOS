@@ -697,6 +697,7 @@ class DevkitClient(object):
         self.ssh_result = {}
         self.last_device_list_time = 0
         self.rsync_process = None
+        self._cancel_requested = False
 
     def machine_readable_command_reader_thread(self, command_stdout):
         json_output = str(command_stdout.read(), 'utf-8')
@@ -792,7 +793,10 @@ class DevkitClient(object):
             return json_or_exception
 
     def on_cancel_transfer(self, **kwargs):
+        logger.info('Cancelling by user request')
+        self._cancel_requested = True
         if self.rsync_process:
+            logger.info('Terminating rsync process')
             self.rsync_process.terminate()
 
     def rsync_transfer(
@@ -808,6 +812,7 @@ class DevkitClient(object):
         extra_cmdline = [],         # additional command line parms, typically for content filtering
     ):
         '''Folder transfers. Either direction, controlled by the upload parm.'''
+        self._cancel_requested = False
 
         # Single source transfer
         if not os.path.isdir(localdir):
@@ -1199,6 +1204,10 @@ def new_or_ensure_game(args):
         extra_cmdline = args.filter_args
     )
 
+    if client._cancel_requested:
+        logger.info('Cancelling by user request')
+        return True
+
     if args.steam_play_debug != SteamPlayDebug.Disabled:
         if get_remote_debuggers() is not None:
             ssh = _open_ssh_for_args(args)
@@ -1206,6 +1215,10 @@ def new_or_ensure_game(args):
 
             remote_home, _, _ = _simple_ssh(ssh, f'realpath ~', silent=True, check_status=True)
             remote_home = remote_home.strip('\n')
+
+            if client._cancel_requested:
+                logger.info('Cancelling by user request')
+                return True
 
             # Transfer the bundled devkit-msvsmon content: patch and remote setup script
             msvsmon_devkit_local_path = os.path.join(ROOT_DIR, 'devkit-msvsmon')
@@ -1218,6 +1231,10 @@ def new_or_ensure_game(args):
                 msvsmon_remote_path
             )
 
+            if client._cancel_requested:
+                logger.info('Cancelling by user request')
+                return True
+
             # Transfer the remote debugging tools that will be deployed
             for remote_debugger in get_remote_debuggers():
                 msvsmon_remote_path_sub = f'{remote_home}/devkit-msvsmon/msvsmon{remote_debugger.year}'
@@ -1228,6 +1245,10 @@ def new_or_ensure_game(args):
                     msvsmon_remote_path_sub
                 )
 
+            if client._cancel_requested:
+                logger.info('Cancelling by user request')
+                return True
+
             # Drop in additional webservices.dll to work around a bug in current Proton release
             webservices_x86 = r'C:\Windows\SysWOW64\webservices.dll'
             webservices_x64 = r'C:\Windows\System32\webservices.dll'
@@ -1235,6 +1256,10 @@ def new_or_ensure_game(args):
             for remote_debugger in get_remote_debuggers():
                 sftp.put(webservices_x86, f'{remote_home}/devkit-msvsmon/msvsmon{remote_debugger.year}/x86/webservices.dll')
                 sftp.put(webservices_x64, f'{remote_home}/devkit-msvsmon/msvsmon{remote_debugger.year}/x64/webservices.dll')
+
+            if client._cancel_requested:
+                logger.info('Cancelling by user request')
+                return True
 
             if args.steam_play_debug == SteamPlayDebug.Wait:
                 # Locate and copy the backend DLLs that support the follow child process functionality
@@ -1266,6 +1291,10 @@ def new_or_ensure_game(args):
                         success = True
                 if not success:
                     raise Exception('The Microsoft Child Process Debugging Power Tool extension could not be located.\nThis is required in order to enable the wait for attach feature.\nPlease check documentation on partner site.\n')
+
+            if client._cancel_requested:
+                logger.info('Cancelling by user request')
+                return True
 
             # NOTE: we specify the python interpreter, so even though msvsmoninstall.py is CRLF it gets executed correctly
             command = 'python3 ~/devkit-msvsmon/msvsmoninstall.py'
@@ -1301,6 +1330,10 @@ def new_or_ensure_game(args):
         # (because the steam process is still running, but badly mangled and unresponsive)
         # really, we should stop steam and keep gamescope in a holding pattern before we upload ..
         # we still need to write a few critical files though, let's reproduce the useful bits of game-updated here:
+
+        if client._cancel_requested:
+            logger.info('Cancelling by user request')
+            return True
 
         remote_path = f'/home/{machine.login}/{DEVKIT_TOOL_FOLDER}'
 

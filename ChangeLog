@@ -1,3 +1,9 @@
+2026-06-19 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260619.0
+	* improvements to the progress and modal dialogs, fixing various small issues and improving ability to cancel uploads.
+	* fixes to 'Forget IP kit' buttons and the 'active target devkit' checkbox which wouldn't work under rare conditions
+
 2026-06-9 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20260609.0
