@@ -235,7 +235,7 @@ class DevkitCommands:
     def _update_game(self, devkit, restart_steam, use_mask_unmask, prevent_auto_repair, gdbserver, select_runtime, steam_play_debug, steam_play_debug_version, *args):
 
         class NewGameArgs:
-            def __init__(self, devkit, restart_steam, use_mask_unmask, prevent_auto_repair, title_name, local_folder, delete_extraneous, skip_newer_files, verify_checksums, args_or_cmdline, filter_args, dependencies, cancel_signal, env_vars):
+            def __init__(self, devkit, restart_steam, use_mask_unmask, prevent_auto_repair, title_name, local_folder, delete_extraneous, skip_newer_files, verify_checksums, args_or_cmdline, filter_args, dependencies, cancel_signal, force_appid, env_vars):
                 self.machine, self.machine_name_type = devkit.machine_command_args
                 self.restart_steam = restart_steam      # Valve only
                 self.use_mask_unmask = use_mask_unmask  # Valve only
@@ -253,6 +253,7 @@ class DevkitCommands:
                 self.steam_play_debug = SteamPlayDebug.Disabled
                 self.deps = dependencies
                 self.cancel_signal = cancel_signal
+                self.force_appid = force_appid
                 # An array of name=value entries that will go into the settings file
                 self.set_keyval = []
                 self.env_vars = env_vars
@@ -310,6 +311,8 @@ class DevkitCommands:
             while count < 10:
                 count += 1
                 time.sleep(1)
+                if self.shutting_down:
+                    return True
                 try:
                     steamos_status = devkit_client.steamos_get_status(get_status_args)
                 except Exception as e:
@@ -403,6 +406,7 @@ class DevkitCommands:
                 self.http_port = devkit.http_port
                 self.login = None
                 self.is_deckard = devkit.is_deckard
+                self.session_select = devkit.steamos_status['session_select']
         session_restart_args = RestartSessionArgs(devkit)
         devkit_client.restart_session(session_restart_args)
         devkit.client_is_masked = False
@@ -490,6 +494,7 @@ class DevkitCommands:
                 self.session = session
                 # will force a wait and return of a steamos_status
                 self.wait = wait
+                self.session_select = devkit.steamos_status['session_select']
         devkit.steamos_status = devkit_client.set_session(SetSessionArgs(devkit, *args))
         if devkit.steamos_status is None:
             devkit.steamos_status = {}
@@ -1849,6 +1854,7 @@ class UpdateTitle(ToolWindow):
         dict[f'{prefix}verify_checksums'] = self.verify_checksums
         # devkit titles only
         dict[f'{prefix}start_command'] = self.start_command
+        dict[f'{prefix}force_appid'] = self.force_appid
         # valve sideload
         dict[f'{prefix}cmdline_args'] = self.cmdline_args
         dict[f'{prefix}prevent_auto_repair'] = self.prevent_auto_repair
@@ -1883,6 +1889,7 @@ class UpdateTitle(ToolWindow):
             self.skip_newer_files = self.settings.get(f'{prefix}skip_newer_files', False)
             self.verify_checksums = self.settings.get(f'{prefix}verify_checksums', False)
             self.start_command = self.settings.get(f'{prefix}start_command', '')
+            self.force_appid = self.settings.get(f'{prefix}force_appid', '')
             self.cmdline_args = self.settings.get(f'{prefix}cmdline_args', '')
             self.prevent_auto_repair = self.settings.get(f'{prefix}prevent_auto_repair', False)
             self.sideload_cmdline_args_mode = self.settings.get(f'{prefix}sideload_cmdline_args_mode', 0)
@@ -1913,6 +1920,7 @@ class UpdateTitle(ToolWindow):
         self.skip_newer_files = False
         self.verify_checksums = False
         self.start_command = ''
+        self.force_appid = ''
         self.cmdline_args = ''
         self.prevent_auto_repair = False
         # This option only affects Steam sideloaded client uploads, which is a Valve only feature
@@ -2145,6 +2153,17 @@ class UpdateTitle(ToolWindow):
         if changed:
             self.start_command = s
 
+    def draw_title_force_appid(self):
+        assert not self.is_sideload
+        imgui.text('Force AppID:')
+        imgui.next_column()
+        imgui.push_item_width(-1)
+        changed, s = imgui.input_text('##ForceAppID', self.force_appid, 100)
+        imgui.next_column()
+        imgui.pop_item_width()
+        if changed:
+            self.force_appid = s.strip()
+
     def tick(self, visible):
         imgui.begin(self.BUTTON_NAME, False, imgui.WINDOW_NO_COLLAPSE | imgui.WINDOW_NO_MOVE | imgui.WINDOW_NO_RESIZE)
 
@@ -2202,8 +2221,7 @@ class UpdateTitle(ToolWindow):
                 self.draw_sideload_cmdline_args()
         else:
             self.draw_title_start_command()
-        # sideload doesn't use Steam Play
-        if not self.is_sideload:
+            self.draw_title_force_appid()
             self.draw_title_runtime()
         if self.is_sideload and not self.is_steamvr_config:
             self.draw_sideload_gdb_settings()
@@ -2419,6 +2437,7 @@ class UpdateTitle(ToolWindow):
             filter_args,
             self.deps,
             self.cancel_signal,
+            self.force_appid,
             env_vars
             )
         self.result_message = None

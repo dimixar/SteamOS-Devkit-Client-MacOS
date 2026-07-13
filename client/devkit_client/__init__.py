@@ -147,7 +147,6 @@ else:
         )
     )
 
-RESTART_SESSION = '/usr/bin/steamos-session-select gamescope'
 REBOOT_NOW = '/usr/bin/steamos-polkit-helpers/steamos-reboot-now'
 
 DEVKIT_TOOL_FOLDER = 'devkit-game'
@@ -1311,6 +1310,7 @@ def new_or_ensure_game(args):
         'argv': args.argv,
         'env': args.env_vars,
         'settings': {},
+        'force_appid': args.force_appid,
     }
 
     parse_settings_arguments(jsonobject, args)
@@ -1421,6 +1421,21 @@ def sync_logs(args):
         skip_newer_files = False,
         verify_checksums = False,
         upload = False,
+    )
+
+    # Proton logs from the home directory
+    proton_folder = os.path.join(local_device_folder, 'proton')
+    os.makedirs(proton_folder, exist_ok=True)
+    client.rsync_transfer(
+        proton_folder,
+        machine.login,
+        machine.address,
+        f'/home/{machine.login}',
+        delete_extraneous = False,
+        skip_newer_files = False,
+        verify_checksums = False,
+        upload = False,
+        extra_cmdline = ['--include=steam-*.log', '--exclude=*'],
     )
 
 
@@ -1565,6 +1580,11 @@ def _simple_ssh(ssh, cmd, silent=False, check_status=False):
     return (out_text, err_text, exit_status)
 
 
+class _AutoClosingSSHClient(paramiko.SSHClient):
+    def __del__(self):
+        self.close()
+
+
 def _open_ssh_for_args_all(args, machine=None):
     client = DevkitClient()
     if machine is None:
@@ -1575,7 +1595,7 @@ def _open_ssh_for_args_all(args, machine=None):
             name_type=args.machine_name_type,
             http_port=getattr(args, 'http_port', DEFAULT_DEVKIT_SERVICE_HTTP),
         )
-    ssh = paramiko.SSHClient()
+    ssh = _AutoClosingSSHClient()
     key, key_path, _ = ensure_devkit_key()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
 
@@ -1729,7 +1749,7 @@ def restart_session(args):
     if args.is_deckard:
         (_, _, exit_status) = _simple_ssh(ssh, 'systemctl --user unmask steam ; systemctl --user restart steam')
     else:
-        _simple_ssh(ssh, RESTART_SESSION, check_status=True)
+        _simple_ssh(ssh, f'{args.session_select} gamescope', check_status=True)
 
 
 
@@ -1900,7 +1920,7 @@ def set_session(args):
         _simple_ssh(ssh, 'echo wayland > ${XDG_CONF_DIR:-"$HOME/.config"}/steamos-session-type')
     else:
         _simple_ssh(ssh, 'rm -f ${XDG_CONF_DIR:-"$HOME/.config"}/steamos-session-type')
-    _simple_ssh(ssh, f'steamos-session-select {select_arg}')
+    _simple_ssh(ssh, f'{args.session_select} {select_arg}')
     if args.wait:
         steamos_status = None
         count = 0

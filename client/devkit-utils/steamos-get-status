@@ -3,6 +3,7 @@
 import sys
 import os
 import re
+import shutil
 import subprocess
 import logging
 import enum
@@ -211,7 +212,7 @@ def osclient_version(conf):
 
 def session_config():
     '''What is the graphics session configuration?'''
-    # steamos-session-select writes this file
+    # RESTART_SESSION writes this file
     conf_file = '/etc/sddm.conf.d/zz-steamos-autologin.conf'
     if not os.path.exists(conf_file):
         # fallback to the OS default
@@ -235,6 +236,11 @@ def session_config():
             return SessionConfig.GAMESCOPE
     # couldn't figure it out, halp
     return SessionConfig.ERROR
+
+def session_select_command():
+    if shutil.which('holo-session-select'):
+        return 'holo-session-select'
+    return 'steamos-session-select'
 
 def get_os_info():
     os_info = {}
@@ -398,6 +404,7 @@ if __name__ == '__main__':
             'os_info': os_info,
             'session_status': session_status,
             'session_options': SESSION_NAMES,
+            'session_select': session_select_command(),
             'steam_status': str(steam_status),
             'cef_debugging_enabled': cef_debugging_enabled,
             'steam_status_description': steam_status_description,
@@ -419,6 +426,7 @@ if __name__ == '__main__':
         logger.info(f'OS                       : {os_name}')
         logger.info(f'OS version               : {os_version}')
         logger.info(f'Session mode is          : {session_status}')
+        logger.info(f'Session select command   : {session_select_command()}')
         logger.info(f'Steam client status      : {steam_status_description}')
         logger.info(f'Steam client args        : {steam_process_get_args()!r}')
         logger.info(f"Steam extra args (Frame) : {frame_osclient_extra_args(conf, steam_status)!r}")

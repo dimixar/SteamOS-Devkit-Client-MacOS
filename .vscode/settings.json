@@ -1,4 +1,12 @@
 {
+    "osSpecificSettings": {
+        "windows": {
+            "python.defaultInterpreterPath": "${workspaceFolder}/.venv/Scripts/python.exe"
+        },
+        "linux": {
+            "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python"
+        }
+    },
     "python-envs.defaultEnvManager": "ms-python.python:system",
     "python-envs.pythonProjects": [],
     "files.autoSave": "afterDelay",
