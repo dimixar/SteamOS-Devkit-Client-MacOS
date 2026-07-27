@@ -29,6 +29,8 @@ import functools
 import tempfile
 import contextlib
 
+from devkit_client import is_running_under_wsl
+
 # must match in steamos-get-status
 class SteamStatus(enum.Enum):
     NOT_RUNNING = 0
@@ -210,6 +212,13 @@ class DevkitCommands:
 
     def steamos_get_status(self, *args):
         return self.executor.submit(self._steamos_get_status, *args)
+
+    def _steamos_get_status_after_delay(self, devkit, delay):
+        time.sleep(delay)
+        self._steamos_get_status(devkit)
+
+    def steamos_get_status_after_delay(self, devkit, delay):
+        return self.executor.submit(self._steamos_get_status_after_delay, devkit, delay)
 
     def _list_games(self, devkit):
         class ListGamesArgs:
@@ -546,18 +555,53 @@ class DevkitCommands:
     def _browse_files(self, devkit):
         filezilla = None
         if platform.system() == 'Windows':
-            try:
-                key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Wow6432Node\FileZilla Client')
-            except OSError as e:
-                logger.info('FileZilla not found in registry')
-            else:
-                filezilla = os.path.join(winreg.QueryValue(key, None), 'filezilla.exe')
+            filezilla = self._windows_find_filezilla()
         if filezilla is None:
             filezilla = shutil.which('filezilla')
         if filezilla is None or not os.path.exists(filezilla):
             raise Exception('FileZilla not found. Please install in order to use this feature.')
         cmd = [filezilla, '-l', 'ask', f'sftp://{devkit.machine.login}@{devkit.machine.address}']
         devkit_client.spawn_detached(cmd)
+
+    def _windows_find_filezilla(self):
+        def try_key(path, access=winreg.KEY_READ):
+            try:
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0, access) as key:
+                    return winreg.QueryValue(key, None)
+            except OSError:
+                return None
+
+        candidates = []
+
+        app_path = try_key(r'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\filezilla.exe',
+                           winreg.KEY_READ | winreg.KEY_WOW64_32KEY)
+        if app_path:
+            candidates.append(app_path)
+
+        app_path = try_key(r'SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\filezilla.exe')
+        if app_path:
+            candidates.append(app_path)
+
+        install_dir = try_key(r'SOFTWARE\FileZilla Client', winreg.KEY_READ | winreg.KEY_WOW64_64KEY)
+        if install_dir:
+            candidates.append(os.path.join(install_dir, 'filezilla.exe'))
+
+        install_dir = try_key(r'SOFTWARE\FileZilla Client')
+        if install_dir:
+            candidates.append(os.path.join(install_dir, 'filezilla.exe'))
+
+        install_dir = try_key(r'SOFTWARE\Wow6432Node\FileZilla Client',
+                              winreg.KEY_READ | winreg.KEY_WOW64_32KEY)
+        if install_dir:
+            candidates.append(os.path.join(install_dir, 'filezilla.exe'))
+
+        for candidate in candidates:
+            if candidate and os.path.exists(candidate):
+                logger.info(f'Found FileZilla at {candidate}')
+                return candidate
+
+        logger.info('FileZilla not found in registry')
+        return None
 
     def browse_files(self, *args):
         return self.executor.submit(self._browse_files, *args)
@@ -1048,7 +1092,9 @@ class ModalWait:
             else:
                 # Setup the result message to display according to some default rules
                 if not self._error is None:
-                    output_text = f'ERROR: {self._error}'
+                    output_text = str(self._error)
+                    if not output_text.startswith('ERROR:'):
+                        output_text = f'ERROR: {output_text}'
                 else:
                     output_text = str(self._result)
         if output_text != self.output_text:
@@ -1457,7 +1503,8 @@ class DevkitsWindow(ToolWindow):
                 counter = 0
                 for kit in online_kits:
                     description = kit.full_name
-                    description += f' SteamOS: {kit.os_version}'
+                    os_label = 'FrameOS' if kit.is_deckard else 'SteamOS'
+                    description += f' {os_label}: {kit.os_version}'
                     if not kit.user_password_is_set:
                         description += f' - user password is not set'
 
@@ -3560,8 +3607,11 @@ class ImGui_SDL2_Viewport:
                 pass
 
         if platform.system() == 'Linux':
-            # Fix startup on wayland - looks like this needs to be set before init
-            sdl2.SDL_SetHint(sdl2.SDL_HINT_VIDEODRIVER, b"wayland,x11")
+            if is_running_under_wsl():
+                sdl2.SDL_SetHint(sdl2.SDL_HINT_VIDEODRIVER, b"x11")
+            else:
+                # Fix startup on wayland - this needs to be set before init
+                sdl2.SDL_SetHint(sdl2.SDL_HINT_VIDEODRIVER, b"wayland,x11")
 
         if sdl2.SDL_Init(sdl2.SDL_INIT_EVERYTHING) < 0:
             raise Exception(f'SDL_Init failed: {sdl2.SDL_GetErrorMsg()}')
@@ -3818,6 +3868,10 @@ def main():
         default=4,
         help='Timeout when checking open ports (default 4) - may need to be bumped up on very slow networks.'
     )
+    parser.add_argument(
+        '--disable-rsync-compress', required=False, action='store_true',
+        help='Disable rsync compression (-z) during file transfers.'
+    )
     if platform.system() != 'Windows':
         parser.add_argument(
             '--disable-popen-capture', required=False, action='store_true',
@@ -3835,6 +3889,8 @@ def main():
 
     conf = parser.parse_args()
 
+    devkit_client.g_disable_rsync_compress = conf.disable_rsync_compress
+
     if not getattr(sys, 'frozen', False) and sys.stderr is not None:
         # This sets up a default logging to stderr, unrelated to the console logging path
         logging.basicConfig(format='%(message)s', level=conf.verbose)
@@ -3846,6 +3902,7 @@ def main():
         sys.stderr = adapter
         sys.stdout = adapter
         logger.info('Running frozen - stdout/stderr redirectors are setup')
+
 
     # uncomment to enable zeroconf DEBUG verbose
     #zeroconf.log.setLevel(conf.verbose)

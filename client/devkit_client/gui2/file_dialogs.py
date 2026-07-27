@@ -27,6 +27,7 @@ def browse_file(title, current_path='', filetypes=None):
 
 
 def open_folder(path):
+    os.makedirs(path, exist_ok=True)
     if sys.platform == 'win32':
         os.startfile(path)
     else:

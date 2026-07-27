@@ -158,6 +158,7 @@ def steam_configuration():
     logger.warning(f'could not determine what {devkit_steam_trampoline_path} means to do')
     return SteamConfig.ERROR
 
+
 def osclient_branch(is_deckard):
     '''Which branch is the default Steam 'OS client' configured to use?'''
     # makes more sense to return strings here

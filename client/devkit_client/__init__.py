@@ -73,6 +73,15 @@ try:
 except:
     __version__ = '<undefined>'
 
+def is_running_under_wsl():
+    if platform.system() != 'Linux':
+        return False
+    return os.path.exists('/proc/sys/fs/binfmt_misc/WSLInterop') or 'WSL_DISTRO_NAME' in os.environ
+
+if is_running_under_wsl():
+    os.environ.setdefault('SDL_VIDEODRIVER', 'x11')
+    os.environ.setdefault('PYOPENGL_PLATFORM', 'linux')
+
 # Reserved names for the sideload system
 SIDELOAD_GAMEIDS = [ 'steam', 'steamdeckard', 'steamvr', 'steamvrdeckard' ]
 
@@ -186,6 +195,7 @@ def parse_env_from_command(command_str):
 
 g_remote_debuggers = None
 g_external_tools = None
+g_disable_rsync_compress = False
 g_lock = threading.Lock()
 
 g_linux_captured_popen_factory = captured_popen.LinuxCapturedPopenFactory()
@@ -238,10 +248,12 @@ def windows_get_domain_and_name():
 
 
 class ResolveMachineArgs:
-    def __init__(self, devkit):
+    def __init__(self, devkit, steamvr_path=None):
         self.machine, self.machine_name_type = devkit.machine_command_args
         self.login = None
         self.http_port = devkit.http_port
+        self.is_deckard = devkit.is_deckard
+        self.steamvr_path = steamvr_path
 
 
 @dataclass
@@ -834,6 +846,10 @@ class DevkitClient(object):
         cmd = [
             self.rsync,
             "-av",
+        ]
+        if not g_disable_rsync_compress:
+            cmd.append("-z")
+        cmd += [
             # TODO: parse this out of the output and signal it to the UI for progress
             #"--info=progress2",
             "--chmod=Du=rwx,Dgo=rx,Fu=rwx,Fog=rx",

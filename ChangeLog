@@ -1,3 +1,10 @@
+2026-07-27 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260727.0
+	* enable compression by default for rsync transfers (use --disable-rsync-compress to disable)
+	* improve compatibility with WSLg
+	* improve lookup of filezilla for device file browsing
+
 2026-07-13 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20260713.0
