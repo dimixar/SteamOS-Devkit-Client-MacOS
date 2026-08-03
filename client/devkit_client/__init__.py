@@ -108,7 +108,7 @@ RUNTIME_DESCRIPTIONS = collections.OrderedDict([
     (RuntimeOptions.Proton_Experimental, "Proton Experimental"),
     (RuntimeOptions.SLR1, "Steam Linux Runtime 1.0 (scout)"),
     (RuntimeOptions.SLR3, "Steam Linux Runtime 3.0 (sniper)"),
-    (RuntimeOptions.Android, "Android"),
+    (RuntimeOptions.Android, "Lepton"),
     (RuntimeOptions.SLR4_arm64, "Steam Linux Runtime 4.0 ARM64"),
     (RuntimeOptions.SLR4, "Steam Linux Runtime 4.0")
 ])
@@ -117,7 +117,7 @@ RUNTIME_ALIASES = {
     RuntimeOptions.SteamPlay: 'proton-stable',
     RuntimeOptions.SLR1: 'SteamLinuxRuntime',
     RuntimeOptions.SLR3: 'SteamLinuxRuntime_sniper',
-    RuntimeOptions.Android: 'fauxdroid',
+    RuntimeOptions.Android: 'lepton',
     RuntimeOptions.Proton_Experimental: 'proton-experimental',
     RuntimeOptions.SLR4_arm64: 'SteamLinuxRuntime_4-arm64',
     RuntimeOptions.SLR4: 'SteamLinuxRuntime_4',
