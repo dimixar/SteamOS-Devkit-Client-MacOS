@@ -1327,6 +1327,7 @@ def new_or_ensure_game(args):
         'env': args.env_vars,
         'settings': {},
         'force_appid': args.force_appid,
+        'lepton_args': args.lepton_args,
     }
 
     parse_settings_arguments(jsonobject, args)

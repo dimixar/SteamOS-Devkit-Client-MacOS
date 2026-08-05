@@ -1,3 +1,8 @@
+2026-08-05 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260805.0
+	* Offer an option when using the Lepton runtime to propagate command line arguments via UECommandLine.txt (for UE APK packages).
+
 2026-08-03 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20260803.0

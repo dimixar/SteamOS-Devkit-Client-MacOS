@@ -244,7 +244,25 @@ class DevkitCommands:
     def _update_game(self, devkit, restart_steam, use_mask_unmask, prevent_auto_repair, gdbserver, select_runtime, steam_play_debug, steam_play_debug_version, *args):
 
         class NewGameArgs:
-            def __init__(self, devkit, restart_steam, use_mask_unmask, prevent_auto_repair, title_name, local_folder, delete_extraneous, skip_newer_files, verify_checksums, args_or_cmdline, filter_args, dependencies, cancel_signal, force_appid, env_vars):
+            def __init__(
+                self,
+                devkit,
+                restart_steam,
+                use_mask_unmask,
+                prevent_auto_repair,
+                title_name,
+                local_folder,
+                delete_extraneous,
+                skip_newer_files,
+                verify_checksums,
+                args_or_cmdline,
+                filter_args,
+                dependencies,
+                cancel_signal,
+                force_appid,
+                env_vars,
+                lepton_args=''
+            ):
                 self.machine, self.machine_name_type = devkit.machine_command_args
                 self.restart_steam = restart_steam      # Valve only
                 self.use_mask_unmask = use_mask_unmask  # Valve only
@@ -263,6 +281,7 @@ class DevkitCommands:
                 self.deps = dependencies
                 self.cancel_signal = cancel_signal
                 self.force_appid = force_appid
+                self.lepton_args = lepton_args
                 # An array of name=value entries that will go into the settings file
                 self.set_keyval = []
                 self.env_vars = env_vars
@@ -278,10 +297,8 @@ class DevkitCommands:
             new_game_args.steam_play_debug = steam_play_debug
         else:
             new_game_args.set_keyval = ['steam_play=0']
-        if select_runtime != devkit_client.RuntimeOptions.Unspecified:
-            compat_tool_alias = devkit_client.RUNTIME_ALIASES.get(select_runtime, None)
-            if compat_tool_alias:
-                new_game_args.set_keyval.append(f'compat_tool={compat_tool_alias}')
+        compat_tool_alias = devkit_client.RUNTIME_ALIASES.get(select_runtime, '')
+        new_game_args.set_keyval.append(f'compat_tool={compat_tool_alias}')
         if gdbserver:
             new_game_args.set_keyval.append('gdbserver=1')
         if restart_steam and devkit.is_deckard:
@@ -2166,7 +2183,10 @@ class UpdateTitle(ToolWindow):
 
     def draw_title_start_command(self):
         assert not self.is_sideload
-        imgui.text('Start Command:')
+        if self.selected_runtime == devkit_client.RuntimeOptions.Android:
+            imgui.text('APK:')
+        else:
+            imgui.text('Start Command:')
         imgui.next_column()
         if imgui.button('...##BrowseStartCommand'):
             if not self.local_folder:
@@ -2210,6 +2230,17 @@ class UpdateTitle(ToolWindow):
         imgui.pop_item_width()
         if changed:
             self.force_appid = s.strip()
+
+    def draw_title_cmdline_args(self):
+        assert not self.is_sideload
+        imgui.text('Lepton UE arguments:')
+        imgui.next_column()
+        imgui.push_item_width(-1)
+        changed, s = imgui.input_text('##TitleCmdlineArgs', self.cmdline_args, 1000)
+        imgui.next_column()
+        imgui.pop_item_width()
+        if changed:
+            self.cmdline_args = s
 
     def tick(self, visible):
         imgui.begin(self.BUTTON_NAME, False, imgui.WINDOW_NO_COLLAPSE | imgui.WINDOW_NO_MOVE | imgui.WINDOW_NO_RESIZE)
@@ -2268,6 +2299,8 @@ class UpdateTitle(ToolWindow):
                 self.draw_sideload_cmdline_args()
         else:
             self.draw_title_start_command()
+            if self.selected_runtime == devkit_client.RuntimeOptions.Android:
+                self.draw_title_cmdline_args()
             self.draw_title_force_appid()
             self.draw_title_runtime()
         if self.is_sideload and not self.is_steamvr_config:
@@ -2449,6 +2482,7 @@ class UpdateTitle(ToolWindow):
             steam_play_debug_enum = SteamPlayDebug.Wait if self.steam_play_debug_wait else SteamPlayDebug.Start
         args_or_cmdline = None
         env_vars = {}
+        lepton_args = ''
         if self.is_sideload:
             # sideload uses cmdline_args
             if self.sideload_cmdline_args_mode == 0:
@@ -2459,6 +2493,17 @@ class UpdateTitle(ToolWindow):
                     args_or_cmdline = [ValveSideLoad.STEAMDECKARD_DEFAULT_CMDLINE_ARGS]
             else:
                 args_or_cmdline = [self.cmdline_args]
+        elif self.selected_runtime == devkit_client.RuntimeOptions.Android:
+            # anything after the APK path may be passed to the lepton compat tool launch command,
+            # but at this time it is completely ignored (Frajo, 8/5/26)
+            args_or_cmdline = [self.start_command]
+            # grab environment settings and command line arguments from a separate line in the UI
+            # we also write those to UECommandLine.txt to facilitate passing command line arguments to UE APKs
+            # and we support the Steam client's %command% placeholder (we just skip it)
+            env_vars, lepton_args = devkit_client.parse_env_from_command(self.cmdline_args)
+            if env_vars:
+                logger.info(f'Parsed environment variables from cmdline arguments: {env_vars}')
+            lepton_args = ' '.join(lepton_args.replace('%command%', '').split())
         else:
             # devkit title uploads use start_command
             # parse leading KEY=VALUE environment variable assignments out of the command string
@@ -2485,7 +2530,8 @@ class UpdateTitle(ToolWindow):
             self.deps,
             self.cancel_signal,
             self.force_appid,
-            env_vars
+            env_vars,
+            lepton_args
             )
         self.result_message = None
         self.modal_wait = ModalWait(
