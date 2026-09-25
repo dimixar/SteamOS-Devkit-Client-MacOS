@@ -83,7 +83,9 @@ if is_running_under_wsl():
     os.environ.setdefault('PYOPENGL_PLATFORM', 'linux')
 
 # Reserved names for the sideload system
-SIDELOAD_GAMEIDS = [ 'steam', 'steamdeckard', 'steamvr', 'steamvrdeckard' ]
+STEAM_CLIENT_GAMEIDS = ( 'steam', 'steamdeckard' )
+STEAMVR_CLIENT_GAMEIDS = ( 'steamvr', 'steamvrdeckard' )
+SIDELOAD_GAMEIDS = STEAM_CLIENT_GAMEIDS + STEAMVR_CLIENT_GAMEIDS
 
 # Must match Steam client ESteamPlayDebug
 class SteamPlayDebug(enum.IntEnum):
@@ -1701,30 +1703,49 @@ def rgp_capture(args):
     # Steam client sets RADV_THREAD_TRACE_TRIGGER=/tmp/rgp.trigger
     # we could set to a different path, but atm RADV always writes the trace to /tmp regardless of the location of the trigger
     _simple_ssh(ssh, 'touch /tmp/rgp.trigger', silent=True)
+    logger.info('RGP: trigger file touched, waiting for capture file to appear')
 
     g_signal_status.emit(status='Wait for trace...')
 
     remote_filename = None
     filename_wait = time.time()
-    while time.time() - filename_wait < 2:
+    while time.time() - filename_wait < 10:
         out_text, _, exit_status = _simple_ssh(ssh, 'ls -1t /tmp/*.rgp', silent=True)
         if exit_status == 0:
             break
-        time.sleep(.1)
+        time.sleep(.5)
     if exit_status != 0:
         raise Exception('Timeout waiting for capture file. Vulkan titles only. Check "Enable Graphics Profiling" in Developer settings on the device.')
     remote_path = out_text.split('\n')[0]
     remote_filename = pathlib.PurePosixPath(remote_path).parts[-1]
+    logger.info(f'RGP: capture file appeared after {time.time() - filename_wait:.1f}s: {remote_path}')
 
-    # wait for the full write by checking on the size
+    # wait for the full write by checking on the size and making sure the file is not longer opened
     size = 0
+    stable_count = 0
+    writer_active = False
+    write_wait = time.time()
     while True:
+        if time.time() - write_wait > 60:
+            raise Exception(f'Timeout waiting for capture file to finish writing: {remote_path}')
         out_text, _, _ = _simple_ssh(ssh, f'stat -c %s {remote_path}', silent=True, check_status=True)
         updated_size = int(out_text)
-        if updated_size != 0 and updated_size == size:
-            break
+        _, _, fuser_status = _simple_ssh(ssh, f'fuser {remote_path}', silent=True, check_status=False)
+        now_writing = fuser_status == 0
+        if now_writing != writer_active:
+            logger.info(f'RGP: {"writer holding file open" if now_writing else "file no longer held open"} (size={updated_size})')
+            writer_active = now_writing
+        if updated_size != 0 and updated_size == size and not writer_active:
+            stable_count += 1
+            if stable_count >= 3:
+                break
+        else:
+            if updated_size != size:
+                logger.info(f'RGP: capture file growing, size={updated_size}')
+            stable_count = 0
         size = updated_size
         time.sleep(.5)
+    logger.info(f'RGP: write complete after {time.time() - write_wait:.1f}s, size={size}')
 
     g_signal_status.emit(status='Download trace...')
 
@@ -1760,13 +1781,19 @@ def config_steam_wrapper_flags(devkit, enable, disable):
     return (enable, disable)
 
 
+def _session_select_command(session_arg):
+    # SteamOS 3.9+ prefers holo-session-select; SteamOS 3.8 and earlier only have steamos-session-select.
+    # Determine the right binary on the device at execution time instead of relying on a cached value.
+    return f'if command -v holo-session-select >/dev/null 2>&1; then holo-session-select {session_arg}; else steamos-session-select {session_arg}; fi'
+
+
 def restart_session(args):
     ssh = _open_ssh_for_args(args)
     # FIXME: unify session management between SteamOS and Steam Frame
     if args.is_deckard:
         (_, _, exit_status) = _simple_ssh(ssh, 'systemctl --user unmask steam ; systemctl --user restart steam')
     else:
-        _simple_ssh(ssh, f'{args.session_select} gamescope', check_status=True)
+        _simple_ssh(ssh, _session_select_command('gamescope'), check_status=True)
 
 
 
@@ -1937,7 +1964,7 @@ def set_session(args):
         _simple_ssh(ssh, 'echo wayland > ${XDG_CONF_DIR:-"$HOME/.config"}/steamos-session-type')
     else:
         _simple_ssh(ssh, 'rm -f ${XDG_CONF_DIR:-"$HOME/.config"}/steamos-session-type')
-    _simple_ssh(ssh, f'{args.session_select} {select_arg}')
+    _simple_ssh(ssh, _session_select_command(select_arg))
     if args.wait:
         steamos_status = None
         count = 0

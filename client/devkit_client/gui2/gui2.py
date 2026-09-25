@@ -2002,6 +2002,7 @@ class UpdateTitle(ToolWindow):
         self.deps = {}
         self.selected_runtime = int(devkit_client.RuntimeOptions.Unspecified)
 
+
     def _select_title(self, gameid):
         if gameid is None:
             self.apply_default_settings()
@@ -2266,6 +2267,7 @@ class UpdateTitle(ToolWindow):
         if changed:
             self.local_folder = s
         imgui.next_column()
+
 
         if self.is_sideload:
             if self.is_steamvr_config:

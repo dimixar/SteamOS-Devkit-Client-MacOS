@@ -1,3 +1,9 @@
+2026-09-25 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260925.1
+	* Refresh bundled GPUVis and SDL2 binaries.
+	* Fix waiting for RGP capture writes to complete.
+
 2026-08-05 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20260805.0
