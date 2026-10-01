@@ -1754,7 +1754,10 @@ def rgp_capture(args):
     local_path = os.path.join(args.local_folder, remote_filename)
     sftp = ssh.open_sftp()
     sftp.get(remote_path, local_path)
-    logger.info(f'Downloaded to {local_path}')
+    local_size = os.path.getsize(local_path)
+    if local_size != size:
+        raise Exception(f'Downloaded capture truncated: {local_size} bytes locally vs {size} on device: {local_path}')
+    logger.info(f'Downloaded to {local_path} ({local_size} bytes)')
 
     if args.launch:
         g_signal_status.emit(status='Launch profiler...')
@@ -2053,10 +2056,29 @@ def sync_pattern(devkit, host_folder, pattern):
 
 def set_renderdoc_replay(devkit, enable):
     (ssh, _, machine) = _open_ssh_for_args_all(ResolveMachineArgs(devkit))
-    _simple_ssh(ssh, 'killall -9 renderdoccmd', silent=True, check_status=False)
+    _simple_ssh(
+        ssh,
+        'systemctl --user stop devkit-renderdoc-replay 2>/dev/null; killall -9 renderdoccmd',
+        silent=True,
+        check_status=False,
+    )
     if enable:
         # renderdoccmd adds a 'RenderDoc/' subfolder..
-        _simple_ssh(ssh, f'RENDERDOC_TEMP=/home/{machine.login} renderdoccmd remoteserver -d', silent=True, check_status=True)
+        _simple_ssh(
+            ssh,
+            f'systemd-run --user --unit=devkit-renderdoc-replay --collect '
+            f'env RENDERDOC_TEMP=/home/{machine.login} renderdoccmd remoteserver',
+            silent=True,
+            check_status=True,
+        )
+        (out, _, status) = _simple_ssh(
+            ssh,
+            'sleep 2; pgrep -x renderdoccmd',
+            silent=True,
+            check_status=False,
+        )
+        if status != 0 or not out.strip():
+            raise Exception('renderdoc replay server did not stay running after launch')
 
 def enable_cef_debugging(devkit):
     ssh = _open_ssh_for_args(ResolveMachineArgs(devkit))

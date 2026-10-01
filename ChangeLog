@@ -1,3 +1,9 @@
+2026-10-01 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20261001.0
+	* Fix the renderdoc replay server getting killed when the SSH session ended (now launched as a systemd user unit).
+	* Verify RGP capture file size after download to catch truncated transfers.
+
 2026-09-25 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20260925.1
