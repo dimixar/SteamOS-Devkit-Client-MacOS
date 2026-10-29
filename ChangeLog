@@ -1,3 +1,10 @@
+2026-10-29 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20261029.0
+	* Suggest retrying with 'Delete extraneous remote files' when an upload fails partway through.
+	* Auto-enable the renderdoc replay server when enabling the capture layer.
+	* Re-run RGP executable auto-detection at startup when the stored path is missing.
+
 2026-10-01 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20261001.0

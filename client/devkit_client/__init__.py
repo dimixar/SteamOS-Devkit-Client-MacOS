@@ -889,16 +889,21 @@ class DevkitClient(object):
             stderr=subprocess.STDOUT,
             creationflags=SUBPROCESS_CREATION_FLAGS,
             )
+        rsync_output = []
         while True:
             output = self.rsync_process.stdout.readline()
             if output == b'' and self.rsync_process.poll() is not None:
                 break
             if output:
-                logger.info(output.decode('utf-8').strip())
+                line = output.decode('utf-8').strip()
+                rsync_output.append(line)
+                logger.info(line)
         retcode = self.rsync_process.wait()
         self.rsync_process = None
         if retcode != 0:
-            raise subprocess.CalledProcessError(retcode, cmd)
+            exc = subprocess.CalledProcessError(retcode, cmd)
+            exc.rsync_output = rsync_output
+            raise exc
         return retcode
 
     def test_cygpath(self, _path):
@@ -938,6 +943,35 @@ class DevkitClient(object):
         output = stdout.decode('utf-8')
         logger.debug(output)
         return output.split('\n')[0]
+
+
+# rsync exit codes for partial transfers caused by file/content problems
+# (23: some files/attrs were not transferred, 24: vanished source files),
+# as opposed to transport, auth, or protocol failures
+RSYNC_PARTIAL_TRANSFER_CODES = (23, 24)
+
+
+def rsync_error_suggests_clean_upload(exc):
+    '''True when a failed rsync_transfer looks like a remote content conflict that
+    a retry with 'Delete extraneous remote files' (--delete --delete-excluded)
+    may fix - e.g. a stale non-empty remote directory blocking a new symlink.'''
+    return (
+        isinstance(exc, subprocess.CalledProcessError)
+        and exc.returncode in RSYNC_PARTIAL_TRANSFER_CODES
+        and bool(getattr(exc, 'rsync_output', None))
+    )
+
+
+def rsync_error_detail(rsync_output, max_lines=15):
+    '''Pull the informative lines out of captured rsync output for display in an
+    error dialog. Falls back to the output tail when nothing looks like an error.'''
+    if not rsync_output:
+        return ''
+    markers = ('could not', 'cannot', 'error', 'failed', 'denied')
+    interesting = [line for line in rsync_output if any(m in line.lower() for m in markers)]
+    if not interesting:
+        interesting = rsync_output
+    return '\n'.join(interesting[-max_lines:])
 
 
 class Machine:

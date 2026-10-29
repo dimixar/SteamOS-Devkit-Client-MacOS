@@ -394,6 +394,7 @@ if __name__ == '__main__':
     _renderdoc_replay_server_running = renderdoc_replay_server_running()
     _renderdoc_layer_enabled = _steam_launch_flags.get('ENABLE_VULKAN_RENDERDOC_CAPTURE', '0') == '1'
 
+
     _hostname = socket.gethostname()
 
     if conf.json:

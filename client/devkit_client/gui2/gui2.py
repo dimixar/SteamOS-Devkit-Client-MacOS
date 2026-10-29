@@ -775,6 +775,7 @@ class Devkit:
     def cef_debugging_enabled(self):
         return self.steamos_status.get('cef_debugging_enabled', False)
 
+
     @property
     def osclient_steam_version(self):
         return self.steamos_status.get('steam_osclient_version', None)
@@ -2435,6 +2436,29 @@ class UpdateTitle(ToolWindow):
                     self.pending_upload_names.clear()
                 return
 
+        if (
+            self.modal_wait.error is not None
+            and not self.delete_remote_files
+            and devkit_client.rsync_error_suggests_clean_upload(self.modal_wait.error)
+        ):
+            detail = devkit_client.rsync_error_detail(self.modal_wait.error.rsync_output)
+            msg = (
+                'The upload failed partway through. The device appears to have content that\n'
+                'conflicts with the upload (for example stale folders blocking new symlinks).\n'
+            )
+            if detail:
+                msg += f'\n{detail}\n'
+            msg += "\nEnable 'Delete extraneous remote files' and upload again."
+            suggestion_future = concurrent.futures.Future()
+            suggestion_future.set_result(msg)
+            self.toolbar.modal_dialog = ModalWait(
+                self.viewport,
+                self.toolbar,
+                'Upload blocked by remote content',
+                suggestion_future,
+            )
+            return
+
         # setting this late triggers the modal to close still
         self.modal_wait.exit_on_success = True
 
@@ -2710,11 +2734,12 @@ class DeviceLogs(ToolWindow):
         # Per-device folder structure: {logs_folder}/{device_name}/logs/
         device_logs_folder = os.path.join(self.logs_folder, devkit.name, 'logs')
 
-        # Steam Frame/Deckard uses steam_output.log, others use console-linux.txt
-        if devkit.is_deckard:
+        # Prefer console-linux.txt (current clients); only read the old
+        # steam_output.log when it is absent, e.g. devices on older builds.
+        log_filename = 'console-linux.txt'
+        if devkit.is_deckard and not os.path.exists(
+                os.path.join(device_logs_folder, log_filename)):
             log_filename = 'steam_output.log'
-        else:
-            log_filename = 'console-linux.txt'
 
         steam_log_path = os.path.join(device_logs_folder, log_filename)
         if not os.path.exists(steam_log_path):
@@ -3063,7 +3088,7 @@ class RGPCapture(SubTool):
             self.settings[self.FOLDER_KEY] = str(pathlib.Path(os.path.expanduser('~/Downloads/RGP')))
         if self.LAUNCH_KEY not in self.settings:
             self.settings[self.LAUNCH_KEY] = True
-        if self.RGP_KEY not in self.settings:
+        if not os.path.exists(self.settings.get(self.RGP_KEY, 'NOT SET')):
             rgp_bin = 'RadeonGPUProfiler.exe' if platform.system() == 'Windows' else 'RadeonGPUProfiler'
             rgp_path = shutil.which(rgp_bin)
             if rgp_path is None:
@@ -3179,46 +3204,63 @@ class RenderDocCapture(SubTool):
         # Persist the desired state
         selected_devkit.set_device_setting('renderdoc_replay_server_enabled', enable)
 
-    def devkits_window_draw(self, selected_devkit):
-        imgui.text('RenderDoc:')
-        imgui.same_line()
-        imgui.set_cursor_pos_x(102)
-        changed, v = imgui.checkbox('Enable capture layer', selected_devkit.is_renderdoc_capture_enabled)
-        if changed:
-            if v:
-                switch_future = self.devkit_commands.config_steam_wrapper_flags(
+    def _renderdoc_ops(self, selected_devkit, want_replay, want_capture):
+        if want_replay is not None:
+            self.devkit_commands._set_renderdoc_replay(selected_devkit, want_replay)
+        if want_capture is not None:
+            if want_capture:
+                self.devkit_commands._config_steam_wrapper_flags(
                     selected_devkit,
                     enable = { 'ENABLE_VULKAN_RENDERDOC_CAPTURE': '1' }
                 )
             else:
-                switch_future = self.devkit_commands.config_steam_wrapper_flags(
+                self.devkit_commands._config_steam_wrapper_flags(
                     selected_devkit,
                     disable = [ 'ENABLE_VULKAN_RENDERDOC_CAPTURE' ]
                 )
-            self.toolbar.modal_dialog = ModalWait(
-                self.viewport,
-                self.toolbar,
-                ( 'Enable' if v else 'Disable' ) + f' RenderDoc Vulkan capture layer on {selected_devkit.name}',
-                switch_future,
-                exit_on_success = True
-            )
-            switch_future.add_done_callback(functools.partial(self.on_enable_renderdoc_done, selected_devkit, v))
 
+    def on_renderdoc_ops_done(self, selected_devkit, want_replay, want_capture, f):
+        if want_replay is not None:
+            self.on_toggle_replay_server_done(selected_devkit, want_replay, f)
+        if want_capture is not None:
+            self.on_enable_renderdoc_done(selected_devkit, want_capture, f)
+
+    def devkits_window_draw(self, selected_devkit):
         # Get replay server status from devkit state
         replay_server_running = selected_devkit.steamos_status.get('renderdoc_replay_server_running', False)
+        capture_enabled = selected_devkit.is_renderdoc_capture_enabled
+        imgui.text('RenderDoc:')
         imgui.same_line()
-        changed, v = imgui.checkbox('Run the replay server', replay_server_running)
-        if changed:
-            enable = not replay_server_running
-            toggle_future = self.devkit_commands.set_renderdoc_replay(selected_devkit, enable)
+        imgui.set_cursor_pos_x(102)
+        capture_changed, v = imgui.checkbox('Enable capture layer', capture_enabled)
+        imgui.same_line()
+        replay_changed, u = imgui.checkbox('Run the replay server', replay_server_running)
+
+        # take in the UI state changes, then decide what to trigger: enabling the capture layer also enables the replay server
+        want_capture = v if capture_changed else capture_enabled
+        want_replay = u if replay_changed else replay_server_running or (capture_changed and want_capture)
+        need_replay = want_replay != replay_server_running
+        need_capture = want_capture != capture_enabled
+        if need_replay or need_capture:
+            replay_op = want_replay if need_replay else None
+            capture_op = want_capture if need_capture else None
+            ops_future = self.devkit_commands.executor.submit(
+                self._renderdoc_ops, selected_devkit, replay_op, capture_op
+            )
+            if need_replay and need_capture:
+                title = f'Enable RenderDoc capture layer and replay server on {selected_devkit.name}'
+            elif need_capture:
+                title = ( 'Enable' if want_capture else 'Disable' ) + f' RenderDoc Vulkan capture layer on {selected_devkit.name}'
+            else:
+                title = ( 'Starting' if want_replay else 'Stopping' ) + f' RenderDoc replay server on {selected_devkit.name}'
             self.toolbar.modal_dialog = ModalWait(
                 self.viewport,
                 self.toolbar,
-                f'{"Starting" if enable else "Stopping"} RenderDoc replay server on {selected_devkit.name}',
-                toggle_future,
+                title,
+                ops_future,
                 exit_on_success=True,
             )
-            toggle_future.add_done_callback(functools.partial(self.on_toggle_replay_server_done, selected_devkit, enable))
+            ops_future.add_done_callback(functools.partial(self.on_renderdoc_ops_done, selected_devkit, replay_op, capture_op))
 
         imgui.same_line()
         imgui.set_cursor_pos_x(1100)
