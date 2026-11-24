@@ -1,3 +1,9 @@
+2026-11-24 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20261124.0
+	* Fix OS client detection for SteamRT-based Steam clients.
+	* Fix OS client branch detection on Steam Frame (linux_arm64_stable/publicbeta).
+
 2026-10-29 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20261029.0

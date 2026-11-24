@@ -6,3 +6,4 @@ dist
 .pc
 devkit-gui.log
 imgui.ini
+devkit-public.tar.gz

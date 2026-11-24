@@ -177,10 +177,9 @@ def osclient_branch(is_deckard):
             branch = re.split(p, t)[1]
             return branch
         if is_deckard:
-            p = 'linux_arm64_(.*)_.*'
-            if re.match(p, t):
-                branch = re.split(p, t)[1]
-                return branch
+            m = re.match('linux_arm64_(.+?)(?:_[0-9a-f]{16,})?$', t)
+            if m:
+                return m.group(1)
         raise Exception('no match')
     except:  # noqa: E722
         logger.warning(f'could not determine the OS client branch config: {t!r}')
@@ -200,9 +199,20 @@ def osclient_version(conf):
         logger.warning(f'not found: {beta_path}')
         return None
     t = open(beta_path, 'rt').readline().strip('\n')
-    manifest = os.path.expanduser(f'~/.steam/steam/package/steam_client_{t}_ubuntu12.manifest')
-    if not os.path.exists(manifest):
-        logger.warning(f'not found: {manifest}')
+    package_dir = os.path.expanduser('~/.steam/steam/package')
+    # ubuntu12 is pre-steamrt3c legacy
+    manifest = None
+    for platform in ('steamrt64', 'ubuntu12'):
+        # manifests are seen both as .manifest and as bare names
+        for ext in ('.manifest', ''):
+            path = os.path.join(package_dir, f'steam_client_{t}_{platform}{ext}')
+            if os.path.exists(path):
+                manifest = path
+                break
+        if manifest is not None:
+            break
+    if manifest is None:
+        logger.warning(f'no steam client manifest found for branch {t!r} in {package_dir}')
         return None
     try:
         version = int(re.search('"version".*"(.*)"', open(manifest,'rt').read()).group(1))
