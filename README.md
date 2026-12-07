@@ -1,3 +1,25 @@
+# SteamOS Devkit Client for macOS (unofficial)
+
+This fork runs [Valve’s SteamOS Devkit Client](https://gitlab.steamos.cloud/devkit/steamos-devkit) from source on macOS. It incorporates upstream [v0.20261124.0 (`9a1a282`)](https://gitlab.steamos.cloud/devkit/steamos-devkit/-/commit/9a1a28240c232e1ef9f8ec4202cddaf868e4bb0e) and keeps the Mac’s owner-read-only permissions for the devkit SSH keys. Existing pairings use the same key files; there is no need to delete them when updating.
+
+## Run on macOS
+
+Install the Xcode Command Line Tools (`xcode-select --install` if not already installed). With [Homebrew](https://brew.sh/) on your `PATH`:
+
+```sh
+brew install uv rsync
+```
+
+From the root of this clone:
+
+```sh
+uv sync --locked --python 3.12
+uv run --locked python client/devkit-gui.py
+```
+
+The first sync builds the pinned GUI dependency. Use Homebrew’s `rsync` ahead of `/usr/bin/rsync` for deployment; the system version may lack options used by the client. Pair and deploy on a trusted network: upstream does not strictly verify the Deck’s SSH host key.
+
+The GUI’s remote-shell button still looks for `konsole`, `gnome-terminal`, or `xterm`; it does not launch Terminal.app. Valve’s Windows and Linux instructions follow.
 
 # Windows development: one time system configuration
 
