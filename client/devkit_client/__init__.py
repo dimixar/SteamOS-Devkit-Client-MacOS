@@ -151,6 +151,8 @@ REQUEST_TIMEOUT = 5
 # Root of the installation - do not use getcwd!
 if getattr(sys, 'frozen', False):
     ROOT_DIR = os.path.dirname(os.path.abspath(sys.executable))
+    if sys.platform == 'darwin':
+        ROOT_DIR = os.path.abspath(os.path.join(ROOT_DIR, '..', 'Resources'))
 else:
     ROOT_DIR = os.path.abspath(
         os.path.join(

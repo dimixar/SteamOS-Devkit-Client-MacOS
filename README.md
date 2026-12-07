@@ -10,14 +10,21 @@ Install the Xcode Command Line Tools (`xcode-select --install` if not already in
 brew install uv rsync
 ```
 
-From the root of this clone:
+**Build the Mac app** once from the root of this clone:
 
 ```sh
-uv sync --locked --python 3.12
-uv run --locked python client/devkit-gui.py
+sh setup/package-macos.sh
 ```
 
-The first sync builds the pinned GUI dependency. Use Homebrew’s `rsync` ahead of `/usr/bin/rsync` for deployment; the system version may lack options used by the client. Pair and deploy on a trusted network: upstream does not strictly verify the Deck’s SSH host key.
+Double-click **`dist/SteamOS Devkit Client.app`** in Finder, or drag just the `.app` into Applications and launch it from there. It includes Python, the GUI dependencies and the Deck helper scripts; launching it does not require the checkout or `uv`. Keep `ssh` and Homebrew `rsync` installed for transfers. Re-run the packaging command after pulling updates and replace the old app. This is a local, architecture-specific build, not a notarized distribution.
+
+**For development**, you can instead run directly from the checkout:
+
+```sh
+uv run --locked --python 3.12 python client/devkit-gui.py
+```
+
+The first build or source run compiles the pinned GUI dependency. Use Homebrew’s `rsync` ahead of `/usr/bin/rsync` for deployment; the system version may lack options used by the client. Pair and deploy on a trusted network: upstream does not strictly verify the Deck’s SSH host key.
 
 The GUI’s remote-shell button still looks for `konsole`, `gnome-terminal`, or `xterm`; it does not launch Terminal.app. Valve’s Windows and Linux instructions follow.
 
