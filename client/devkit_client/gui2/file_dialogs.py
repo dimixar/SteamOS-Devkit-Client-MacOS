@@ -30,5 +30,7 @@ def open_folder(path):
     os.makedirs(path, exist_ok=True)
     if sys.platform == 'win32':
         os.startfile(path)
+    elif sys.platform == 'darwin':
+        subprocess.Popen(['/usr/bin/open', os.path.abspath(path)])
     else:
         subprocess.Popen(['xdg-open', path])
