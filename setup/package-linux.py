@@ -56,7 +56,8 @@ if __name__ == '__main__':
         dst_path = os.path.join(SETUP_DIR, 'shiv-linux-setup.py')
         print(f'Create symlink {setup_path} -> {dst_path}')
         os.symlink(dst_path, setup_path)
-    venv_dir = subprocess.check_output('python -m pipenv --venv', shell=True, universal_newlines=True).strip()
+
+    venv_dir = os.path.join(ROOT_DIR, '.venv')
     assert sys.version_info[0] == 3
     python_minor = sys.version_info[1]
     site_packages_dir = os.path.join(venv_dir, f'lib/python3.{python_minor}/site-packages')
@@ -64,7 +65,8 @@ if __name__ == '__main__':
     output_name = f'devkit-gui-cp3{python_minor}.pyz'
     with tempfile.TemporaryDirectory() as tmpdirname:
         intermediate_path = os.path.join(tmpdirname, output_name)
-        cmd=[ 'shiv',
+        cmd=[ sys.executable,
+            '-m', 'shiv',
             '--site-packages', site_packages_dir,
             '--python', interpreter,
             '--entry-point', 'devkit_client.gui2.main',

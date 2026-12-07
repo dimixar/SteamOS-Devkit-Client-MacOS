@@ -1,3 +1,159 @@
+2026-11-24 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20261124.0
+	* Fix OS client detection for SteamRT-based Steam clients.
+	* Fix OS client branch detection on Steam Frame (linux_arm64_stable/publicbeta).
+
+2026-10-29 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20261029.0
+	* Suggest retrying with 'Delete extraneous remote files' when an upload fails partway through.
+	* Auto-enable the renderdoc replay server when enabling the capture layer.
+	* Re-run RGP executable auto-detection at startup when the stored path is missing.
+
+2026-10-01 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20261001.0
+	* Fix the renderdoc replay server getting killed when the SSH session ended (now launched as a systemd user unit).
+	* Verify RGP capture file size after download to catch truncated transfers.
+
+2026-09-25 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260925.1
+	* Refresh bundled GPUVis and SDL2 binaries.
+	* Fix waiting for RGP capture writes to complete.
+
+2026-08-05 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260805.0
+	* Offer an option when using the Lepton runtime to propagate command line arguments via UECommandLine.txt (for UE APK packages).
+
+2026-08-03 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260803.0
+	* Lepton support tweaks.
+
+2026-07-27 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260727.0
+	* enable compression by default for rsync transfers (use --disable-rsync-compress to disable)
+	* improve compatibility with WSLg
+	* improve lookup of filezilla for device file browsing
+
+2026-07-13 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260713.0
+	* add a 'Force AppID' feature to title uploads
+	* fix: leaking of open sockets when connecting to devices
+
+2026-06-26 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260626.0
+	* switch to holo-session-select command over the legacy steamos-session-select
+	* download the proton logs in addition to dumps and steam logs in the logs tab
+	* enable timestamps and fix the Steam sideload logging redirect to steam_output.log
+
+2026-06-19 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260619.0
+	* improvements to the progress and modal dialogs, fixing various small issues and improving ability to cancel uploads.
+	* fixes to 'Forget IP kit' buttons and the 'active target devkit' checkbox which wouldn't work under rare conditions
+
+2026-06-9 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260609.0
+	* improve the device logs tab:
+		- download to per-device folders
+		- show the correct primary log file on Steam Frame
+		- download the SteamVR logs correctly if they are not in the default location
+		- add a button to open the folder in explorer locally
+		- refactored to a single rsync command for speedup
+		note: your stored logs folder location will reset to the default
+
+2026-05-06 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260506.0
+	* Frame: fix the screenshot functionality (may require latest Frame OS).
+	* UI: fix issues in the custom Steam client arguments support.
+	* Show the hostname for devices added by IP. Helps fortunate developers with many SteamOS devices.
+	* Switch to a custom version of xdialog for folder and file dialogs.
+
+2026-04-03 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260403.0
+	* Title upload auto-start was hiding errors and trying to start anyway, fixed.
+	* UX: several fixes to the previous work on autoscrolling and window behavior.
+
+2026-03-31 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260331.1
+	* UX: added file and folder browser buttons as needed.
+	* UX: fix the console autoscrolling so it doesn't draw corrupted text anymore.
+	* UX: main window can be resized, tool windows can no longer be dragged and resized inside the main window.
+	* UX: various layout and spacing fixes.
+
+2026-03-16 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260316.0
+	* Fix the new SLR 4.0 runtime options.
+
+2026-03-06 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260306.0
+	* Enable remote debugging support for Proton Experimental. Was unintentionally limited to Proton Stable only.
+
+2026-02-12 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260212.0
+	* Fix handling of Windows code page, fixes support for non English Windows.
+	* Disable auto-uploads when the user cancels an upload operation.
+	* Prevent multiple upload operations from running at the same time, which could get triggered via the build notification mechanism.
+
+2026-01-28 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260128.0
+	* Linux: work around a compatiblity issue with some Ubuntu systems
+	* proxy: disable proxy when connecting to devices
+	* runtime: new steamrt4 and steamrt4 arm64 runtimes (the latter is Steam Frame only)
+	* sniper-arm64 has been retired and won't ship to the public, switch over to steamrt4-arm64
+	* add back support for changing the steam client command line arguments
+
+2026-01-16 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20260116.0
+	* Wait for events to accumulate if we have to start the GPUVis service before capturing, lest we get an empty capture.
+
+2025-12-10 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Fix spawning of remote shell and tools so they do not cause the devkit exe to linger on exit.
+	* Enable RenderDoc and GPUVis support on Steam Frame
+	* Rework RenderDoc UX, persist the replay server state and capture layer per-device.
+
+2025-12-04 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Add support for Python 3.13, obsolete Python 3.10 and older.
+	* Allow selecting between Proton stable and Proton Experimental for devkit titles.
+	* Disable GPUVis and Radeon GPU profile tools on Steam Frame.
+	* Default username is now 'steamos' on Steam Frame.
+
+2025-11-19 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20251119.0
+	* First public release with Steam Frame support.
+	* Config paramiko to be more robust to OS ssh keys when checking if a device is paired.
+
+2025-09-15 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Release v0.20250915.0-steamvr
+	* Add support for launching a title (manually or automatically upon upload).
+
+2025-09-04 Timothee Besset <ttimo@valvesoftware.com>
+
+	* Update SteamOS detection to support the new VR variant.
+	* Improve Steam client restart support on the VR variant.
+	* Support screenshots on the VR variant.
+	* Add support for specifying the runtime to use with devkit titles.
+
 2025-06-11 Timothee Besset <ttimo@valvesoftware.com>
 
 	* Release v0.20250609.0
@@ -29,7 +185,7 @@
 	* Release v0.20240804.0
 	* Add Python 3.12 support on Linux
 	* Bundle the SDL2 binaries with the Linux release (was previously expected from system)
-	* Update the Windows build to Python 3.12 
+	* Update the Windows build to Python 3.12
 
 2024-07-09 Timothee Besset <ttimo@valvesoftware.com>
 

@@ -6,7 +6,7 @@ import os
 import subprocess
 import shutil
 
-from __init__ import PYTHON_PREFIX
+from __init__ import WINDOWS_PYTHON_PREFIX
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 PACKAGE_FILE = 'devkit-gui-win64.zip'
@@ -40,12 +40,10 @@ if __name__ == '__main__':
     sys.stdout = Unbuffered(sys.stdout)
     sys.stderr = Unbuffered(sys.stderr)
 
-    call(f'python{PYTHON_PREFIX} -m venv .')
-    interpreter = os.path.join(ROOT_DIR, r'Scripts\python.exe')
-    call(f'{interpreter} -m pip install --upgrade pip')
-    pip = os.path.join(ROOT_DIR, r'Scripts\pip.exe')
-    call(f'{pip} install --upgrade setuptools')
-    call(f'{pip} install -r requirements.txt')
+    # being very aggressive with a reset and rebuild due to persistent errors
+    call(f'uv cache clean')
+    call(f'uv sync --no-cache --python {WINDOWS_PYTHON_PREFIX}')
+    interpreter = os.path.join(ROOT_DIR, r'.venv\Scripts\python.exe')
     call(rf'{interpreter} .\setup\package-windows.py')
     if not os.path.exists(PACKAGE_FILE):
         raise Exception(f'{PACKAGE_FILE} not found')

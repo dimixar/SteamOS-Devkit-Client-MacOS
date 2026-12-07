@@ -1,48 +1,105 @@
-# SteamOS Devkit for MacOS
 
-This is an **unofficial port** created for my own needs. It now runs the dev kit client natively on **macOS 14 (Sonoma)** and **macOS 15 (Tahoe beta)**.
+# Windows development: one time system configuration
 
+Please adapt these instructions to your setup. The steps outlined here were tested to work.
 
-The guide below shows how to set up a development environment using
-[uv](https://github.com/astral-sh/uv), a modern, _very_ fast replacement for
-`pip` and `virtualenv`.
+Install [Chocolatey](https://chocolatey.org)
 
-The original official dev kit can be found at <https://gitlab.steamos.cloud/devkit/steamos-devkit>.
+In an Administrator command prompt:
 
----
+Install misc utilities:
 
-## 1  Prerequisites
+- `choco install 7zip`
 
-* **Python 3.12** (or 3.9 + on Linux)
-* **uv** – install once per machine:
+Install Python 3.14:
 
-```bash
-# install via the official one-liner
-curl -Ls https://astral.sh/uv/install | sh
-# ‑- or via pipx if you prefer
-pipx install uv
+- `choco install python --version 3.14.0 --params "/qn /norestart ALLUSERS=1 TARGETDIR=c:\Python314"`
+
+Python will install to C:\Python314 for all users.
+
+Restart the Administrator command prompt to pick up the new python.
+
+Install uv (Python package manager):
+
+- `choco install uv`
+
+Restart the Administrator command prompt to pick up the new uv installation.
+
+Install the Microsoft Visual C++ compiler, per https://wiki.python.org/moin/WindowsCompilers:
+
+- `choco install visualstudio2022community`
+
+Then run 'Visual Studio Installer' from the Start menu, and enable the 'Python development' workload, plus the 'Python native development tools' option. See [the pyhon wiki](https://wiki.python.org/moin/WindowsCompilers#Microsoft_Visual_C.2B-.2B-_14.x_with_Visual_Studio_2022_.28x86.2C_x64.2C_ARM.2C_ARM64.29) for more details.
+
+Install cygwin with needed packages:
+
+- `choco install cygwin --params "/InstallDir:C:\cygwin64"`
+- `choco install rsync openssh --source=cygwin`
+
+# Windows development: python virtualenv setup
+
+Next, prepare a python virtualenv with all the necessary dependencies. This step needs to be repeated in every fresh clone of the repository.
+
+Open a Visual Studio Developer command prompt in the steamos-devkit folder and run the following:
+
+- Set up the environment: `uv sync --python 3.14`
+- Activate: `.\.venv\Scripts\activate.bat`
+
+    If you get an `UnauthorizedAccess` error due to [execution policies](https://docs.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies), run the following command first: `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope Process`
+
+You are ready for development. The application can be started by running `python .\client\devkit-gui.py`.
+
+# Windows packaging:
+
+Ensure you have set up the environment with `uv sync` first.
+
+From the activated virtual env:
+
+- `python .\setup\package-windows.py`
+
+# Linux development:
+
+We support Python 3.11 through 3.14. A system with Python 3.14 is recommended (Arch and derivatives, or Ubuntu 24 or newer)
+
+Install uv if you don't have it:
+- `curl -LsSf https://astral.sh/uv/install.sh | sh`
+
+Then set up the environment:
+- `uv sync`
+- `source .venv/bin/activate`
+- `cd client`
+- `./devkit-gui.py`
+
+# Linux packaging for distribution:
+
+## One time setup:
+
+From a blank Ubuntu 20.04 (focal) - via VM, toolbox, podman, docker etc.:
+
+Installing 3.11, 3.12, 3.13, and 3.14 backports from https://launchpad.net/~deadsnakes/+archive/ubuntu/ppa
+
+As root:
+
+```text
+$ add-apt-repository ppa:deadsnakes/ppa
+$ apt update
+$ apt upgrade
+$ apt install gcc g++ python3.11 python3.11-dev python3.11-distutils python3.12 python3.12-dev python3.12-distutils python3.13 python3.13-dev python3.14 python3.14-dev
 ```
 
----
+Install uv for each Python version:
 
-## 2  Clone & set up the project
+As user:
 
-```bash
-git clone https://gitlab.steamos.dev/steam/steamos-devkit.git
-cd steamos-devkit
-
-# optional but recommended: keep deps isolated
-python3 -m venv .venv
-source .venv/bin/activate
-
-# install project dependencies – 5-10× faster than pip!
-uv pip install -r requirements.txt
+```text
+$ curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
----
+## Package:
 
-## 3  Run the application
+- Fresh git clone
+- `uv sync --python 3.11`  # or 3.12, 3.13
+- `source .venv/bin/activate`
+- `./setup/package-linux.py`
 
-```bash
-uv run client/devkit-gui.py
-```
+Repeat for Python 3.11, 3.12, 3.13, 3.14 etc.

@@ -10,7 +10,7 @@ import zipfile
 assert sys.platform == 'win32'          # windows only
 assert sys.prefix != sys.base_prefix    # must be executed in the virtualenv
 
-from __init__ import PYTHON_PREFIX
+from __init__ import WINDOWS_PYTHON_PREFIX
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 SETUP_DIR = os.path.abspath(os.path.dirname(__file__))
@@ -59,9 +59,9 @@ if __name__ == '__main__':
     open(os.path.join(CLIENT_DIR, r'devkit_client\version.py'), 'wt').write(f'__version__ = "{version_tag}"')
 
     print(f'Build the package')
-    subprocess.check_call([r'.\Scripts\python.exe', r'.\setup\cxfreeze-windows.py', 'build'], cwd=ROOT_DIR)
+    subprocess.check_call([r'.\.venv\Scripts\python.exe', r'.\setup\cxfreeze-windows.py', 'build'], cwd=ROOT_DIR)
 
-    shutil.copytree(os.path.join(BUILD_DIR, f'exe.win-amd64-{PYTHON_PREFIX}'), DIST_DIR, dirs_exist_ok=True)
+    shutil.copytree(os.path.join(BUILD_DIR, f'exe.win-amd64-{WINDOWS_PYTHON_PREFIX}'), DIST_DIR, dirs_exist_ok=True)
 
     for name in ('devkit-msvsmon', 'devkit-utils', 'gpuvis'):
         dir_path = os.path.join(CLIENT_DIR, name)

@@ -57,6 +57,7 @@ import re
 import threading
 import appdirs
 import datetime
+import collections
 
 if platform.system() == 'Windows':
     import winreg
@@ -72,15 +73,63 @@ try:
 except:
     __version__ = '<undefined>'
 
+def is_running_under_wsl():
+    if platform.system() != 'Linux':
+        return False
+    return os.path.exists('/proc/sys/fs/binfmt_misc/WSLInterop') or 'WSL_DISTRO_NAME' in os.environ
+
+if is_running_under_wsl():
+    os.environ.setdefault('SDL_VIDEODRIVER', 'x11')
+    os.environ.setdefault('PYOPENGL_PLATFORM', 'linux')
+
+# Reserved names for the sideload system
+STEAM_CLIENT_GAMEIDS = ( 'steam', 'steamdeckard' )
+STEAMVR_CLIENT_GAMEIDS = ( 'steamvr', 'steamvrdeckard' )
+SIDELOAD_GAMEIDS = STEAM_CLIENT_GAMEIDS + STEAMVR_CLIENT_GAMEIDS
+
 # Must match Steam client ESteamPlayDebug
 class SteamPlayDebug(enum.IntEnum):
     Disabled = 0
     Start = 1
     Wait = 2
 
+# Note: ID values get stored in settings - don't shuffle
+class RuntimeOptions(enum.IntEnum):
+    Unspecified = 0
+    SteamPlay = 1
+    SLR1 = 2
+    SLR3 = 3
+    Android = 4
+    SLR4_arm64 = 5
+    Proton_Experimental = 6
+    SLR4 = 7
+
+RUNTIME_DESCRIPTIONS = collections.OrderedDict([
+    (RuntimeOptions.Unspecified, "Not specified"),
+    (RuntimeOptions.SteamPlay, "Proton Stable"),
+    (RuntimeOptions.Proton_Experimental, "Proton Experimental"),
+    (RuntimeOptions.SLR1, "Steam Linux Runtime 1.0 (scout)"),
+    (RuntimeOptions.SLR3, "Steam Linux Runtime 3.0 (sniper)"),
+    (RuntimeOptions.Android, "Lepton"),
+    (RuntimeOptions.SLR4_arm64, "Steam Linux Runtime 4.0 ARM64"),
+    (RuntimeOptions.SLR4, "Steam Linux Runtime 4.0")
+])
+
+RUNTIME_ALIASES = {
+    RuntimeOptions.SteamPlay: 'proton-stable',
+    RuntimeOptions.SLR1: 'SteamLinuxRuntime',
+    RuntimeOptions.SLR3: 'SteamLinuxRuntime_sniper',
+    RuntimeOptions.Android: 'lepton',
+    RuntimeOptions.Proton_Experimental: 'proton-experimental',
+    RuntimeOptions.SLR4_arm64: 'SteamLinuxRuntime_4-arm64',
+    RuntimeOptions.SLR4: 'SteamLinuxRuntime_4',
+}
+
 STEAMOS_DEVKIT_SERVICE = "_steamos-devkit._tcp"
 LOCAL_DOMAIN = "local"
 DEFAULT_DEVKIT_SERVICE_HTTP = 32000
+
+REMOTE_STEAM_LOGS_PATH = '/home/{login}/.local/share/Steam/logs'
 
 STEAM_DEVKIT_TYPE = STEAMOS_DEVKIT_SERVICE + '.' + LOCAL_DOMAIN + '.'
 ZEROCONF_TIMEOUT = 10000
@@ -109,8 +158,9 @@ else:
         )
     )
 
-RESTART_SESSION = '/usr/bin/steamos-session-select gamescope'
 REBOOT_NOW = '/usr/bin/steamos-polkit-helpers/steamos-reboot-now'
+
+DEVKIT_TOOL_FOLDER = 'devkit-game'
 
 logger = logging.getLogger(__name__)
 
@@ -119,12 +169,39 @@ if platform.system() == 'Windows':
     SUBPROCESS_CREATION_FLAGS = subprocess.CREATE_NO_WINDOW
 
 
+ENV_VAR_PATTERN = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*=')
+
+def parse_env_from_command(command_str):
+    """Parse leading KEY=VALUE environment variable assignments from a command string.
+
+    Returns (env_dict, command_string).
+    Example:
+        >>> parse_env_from_command('PROTON_LOG=1 VKD3D_CONFIG=no_staggered_submit imgui.exe -w 1280')
+        ({'PROTON_LOG': '1', 'VKD3D_CONFIG': 'no_staggered_submit'}, 'imgui.exe -w 1280')
+    """
+    env = {}
+    if not command_str:
+        return env, ''
+    lexer = shlex.shlex(command_str, posix=True)
+    lexer.whitespace_split = True
+    pos = 0
+    for token in lexer:
+        if ENV_VAR_PATTERN.match(token):
+            key, value = token.split('=', 1)
+            env[key] = value
+            pos = lexer.instream.tell()
+        else:
+            break
+    return env, command_str[pos:].lstrip()
+
+
 g_remote_debuggers = None
 g_external_tools = None
+g_disable_rsync_compress = False
 g_lock = threading.Lock()
 
-g_captured_popen_factory = captured_popen.CapturedPopenFactory()
-g_custom_terminal = custom_terminal.CustomTerminal()
+g_linux_captured_popen_factory = captured_popen.LinuxCapturedPopenFactory()
+g_win_custom_terminal = custom_terminal.WinCustomTerminal()
 
 g_zeroconf_listener = None
 
@@ -155,19 +232,30 @@ def get_username():
             raise Exception('Unable to obtain USERNAME on this system. We should stop now.')
     return USERNAME
 
+def _subprocess_encoding():
+    """Return the correct encoding for capturing text output from subprocesses."""
+    if platform.system() == 'Windows':
+        import ctypes
+        return f'cp{ctypes.windll.kernel32.GetOEMCP()}'
+    return 'utf-8'
+
 def windows_get_domain_and_name():
     return subprocess.check_output(
         'whoami',
         text=True,
+        encoding=_subprocess_encoding(),
+        errors='replace',
         creationflags=SUBPROCESS_CREATION_FLAGS,
     ).strip('\n')
 
 
 class ResolveMachineArgs:
-    def __init__(self, devkit):
+    def __init__(self, devkit, steamvr_path=None):
         self.machine, self.machine_name_type = devkit.machine_command_args
         self.login = None
         self.http_port = devkit.http_port
+        self.is_deckard = devkit.is_deckard
+        self.steamvr_path = steamvr_path
 
 
 @dataclass
@@ -206,6 +294,8 @@ def _locate_remote_debugger(vswhere_path, version):
     vs_install_path = subprocess.check_output(
         [str(vswhere_path), '-latest', '-version', version_range, '-prerelease', '-property', 'installationPath'],
         text=True,
+        encoding='utf-8',
+        errors='replace',
         creationflags=SUBPROCESS_CREATION_FLAGS,
     ).strip('\n')
     if not vs_install_path:
@@ -324,7 +414,7 @@ def parse_settings_arguments(jsonobject, args):
 
         jsonobject['settings'][pair[0]] = json.loads(pair[1])
 
-    for value in getattr(args, 'set', []):
+    for value in getattr(args, 'set_keyval', []):
         logger.info("set used, adding given settings")
         pair = value.split('=', 1)
         if len(pair) != 2:
@@ -344,6 +434,25 @@ def log_exception(e):
     lines = [l.strip('\n') for l in traceback.format_exception(type(e), e, e.__traceback__)]
     for l in lines:
         logger.error(l)
+
+
+# NOTE: On Windows, when running under the VSCode debugger the spawned processes still exit when the devkit tool exits.
+# I suspect this is caused by the debug setup intercepting the Popen and preventing the reparenting.
+def spawn_detached(cmd, cwd=None):
+    if platform.system() == 'Windows':
+        creationflags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        kwargs = { 'creationflags': creationflags }
+    else:
+        kwargs = { 'start_new_session': True }
+
+    logger.debug(f'Spawning detached process: {" ".join(cmd)}')
+    subprocess.Popen(
+        args = cmd,
+        cwd = cwd,
+        stdin = subprocess.DEVNULL,
+        stdout = subprocess.DEVNULL,
+        stderr = subprocess.DEVNULL,
+        **kwargs) # pyright: ignore[reportCallIssue]
 
 
 def stream_byte_copy_thread(source, dest):
@@ -413,9 +522,12 @@ class ServiceListener:
         get_service_delay = time.perf_counter_ns() - get_service_delay
         logger.debug(f'zeroconf.get_service_info: {int(get_service_delay/1000)}ms')
         if info:
-            logger.info(
-                "  Address is %s:%d",
-                socket.inet_ntoa(info.addresses[0]), info.port)
+            if len(info.addresses) > 0:
+                logger.info(
+                    "  Address is %s:%d",
+                    socket.inet_ntoa(info.addresses[0]), info.port)
+            else:
+                logger.info('No IPv4 address published for %s', service_name)
             logger.debug(
                 "  Weight is %d, Priority is %d",
                 info.weight, info.priority)
@@ -440,13 +552,16 @@ class ServiceListener:
                 self.devkit_events.put(('add', service_name))
 
     def address_for_service(self, name):
-        if not name in self.devkits:
+        if name not in self.devkits:
             return None
         info = self.devkits[name]
+        if (len(info.addresses) <= 0):
+            logger.warning(f'DNS-SD instance {name} did not publish an IP address yet. {info!r}')
+            return None
         return socket.inet_ntoa(info.addresses[0])
 
     def port_for_service(self, name):
-        if not name in self.devkits:
+        if name not in self.devkits:
             return DEFAULT_DEVKIT_SERVICE_HTTP
         info = self.devkits[name]
         return info.port
@@ -520,9 +635,40 @@ def get_public_key(key):
 
 
 def _fix_key_permissions(key_path, pubkey_path):
+    if platform.system() != 'Windows':
         # enforce/fix file permissions
         os.chmod(key_path, 0o400)
         os.chmod(pubkey_path, 0o400)
+    else:
+        # fix permissions for private keys the windows way, keep ssh happy
+        # do not rely on get_username here, use the full domain\name of the current user - some systems fail if you just give username
+        # also icacls.exe docs suggest this should work with the SID, but that will fail with "No mapping between account names and security IDs was done."
+        # I really hate everything about this ...
+        username = windows_get_domain_and_name()
+        for cmd in (
+            ['icacls.exe', key_path, '/Reset'],
+            ['icacls.exe', key_path, '/Inheritance:r'],
+            ['icacls.exe', key_path, '/Grant:r', f'{username}:(R)'],
+            # for diagnostics
+            ['icacls.exe', key_path],
+        ):
+            cp = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                creationflags=SUBPROCESS_CREATION_FLAGS,
+                text=True,
+                encoding=_subprocess_encoding(),
+                errors='replace'
+            )
+            if cp.returncode == 0:
+                logger.debug(' '.join(cmd))
+                logger.debug(cp.stdout.strip('\n'))
+            else:
+                logger.warning(' '.join(cmd))
+                logger.warning(cp.stdout.strip('\n'))
+
 
 def ensure_devkit_key():
     # this is called from threads and needs to be marshalled due to possible fs and permissions manipulations
@@ -532,12 +678,12 @@ def ensure_devkit_key():
         key_path = os.path.join(key_folder, 'devkit_rsa')
         pubkey_path = os.path.join(key_folder, 'devkit_rsa.pub')
         try:
-            key = paramiko.RSAKey.from_private_key_file(key_path)
+            key = paramiko.PKey.from_path(key_path)
         except PermissionError as e:
             logger.warning(e)
             logger.warning('Fix permissions and try paramiko key load again.')
             _fix_key_permissions(key_path, pubkey_path)
-            key = paramiko.RSAKey.from_private_key_file(key_path)
+            key = paramiko.PKey.from_path(key_path)
         except FileNotFoundError as e:
             # first time setup
             logger.warning(f'{key_path} not found - generating a new passwordless devkit key')
@@ -564,6 +710,7 @@ class DevkitClient(object):
         self.ssh_result = {}
         self.last_device_list_time = 0
         self.rsync_process = None
+        self._cancel_requested = False
 
     def machine_readable_command_reader_thread(self, command_stdout):
         json_output = str(command_stdout.read(), 'utf-8')
@@ -604,7 +751,8 @@ class DevkitClient(object):
             ipaddress,
             username=username,
             pkey=key,
-            timeout=REQUEST_TIMEOUT
+            timeout=REQUEST_TIMEOUT,
+            look_for_keys=False
             )
 
         stdin, stdout, stderr = ssh.exec_command(command)
@@ -658,7 +806,10 @@ class DevkitClient(object):
             return json_or_exception
 
     def on_cancel_transfer(self, **kwargs):
+        logger.info('Cancelling by user request')
+        self._cancel_requested = True
         if self.rsync_process:
+            logger.info('Terminating rsync process')
             self.rsync_process.terminate()
 
     def rsync_transfer(
@@ -666,15 +817,17 @@ class DevkitClient(object):
         localdir,
         user,
         ipaddress,
-        remotedir,
-        delete_extraneous = False, # delete extraneous files on the remote
-        skip_newer_files = False, # leave files with a newer modification time untouched, allows local changes on the remote
-        verify_checksums = False, # force checksum content verification
-        upload = True, # uploading to remote by default
-        extra_cmdline = [], # additional command line parms, typically content filtering
+        remotedir,                  # when upload is False, can be a list of folders to download from the remote side
+        delete_extraneous = False,  # delete extraneous files on the remote (clean upload)
+        skip_newer_files = False,   # leave files with a newer modification time untouched, allowing local changes on the remote to persist
+        verify_checksums = False,   # force checksum content verification
+        upload = True,              # by default we are uploading to the remote (this is our most common use case)
+        extra_cmdline = [],         # additional command line parms, typically for content filtering
     ):
-        '''Folder transfers. Either direction, controlled by the upload parm'''
+        '''Folder transfers. Either direction, controlled by the upload parm.'''
+        self._cancel_requested = False
 
+        # Single source transfer
         if not os.path.isdir(localdir):
             raise Exception(f'Source directory does not exist: {localdir}')
         if sys.platform == 'win32':
@@ -695,6 +848,12 @@ class DevkitClient(object):
         cmd = [
             self.rsync,
             "-av",
+        ]
+        if not g_disable_rsync_compress:
+            cmd.append("-z")
+        cmd += [
+            # TODO: parse this out of the output and signal it to the UI for progress
+            #"--info=progress2",
             "--chmod=Du=rwx,Dgo=rx,Fu=rwx,Fog=rx",
             "-e", rsh_cmd,
         ]
@@ -708,14 +867,20 @@ class DevkitClient(object):
                 logger.warning('WARNING: combining --update and --checksum in rsync command line - may cause unexpected behavior.')
             cmd += ['--checksum']
         cmd += extra_cmdline
-        # NOTE: we force folder to folder here with the trailing /
-        # makes the function easier to use but limits our ability to pull remote patterns..
-        upload_cmd = [
-            '{}/'.format(localdir.rstrip('/')),
-            '{}@{}:{}/'.format(user, ipaddress, remotedir.rstrip('/')),
-        ]
-        if not upload:
-            upload_cmd.reverse()
+        if isinstance(remotedir, list):
+            if upload:
+                raise Exception('Multiple remote sources only supported for download (upload=False)')
+            upload_cmd = [f'{user}@{ipaddress}:{source.rstrip("/")}' for source in remotedir]
+            upload_cmd.append('{}/'.format(localdir.rstrip('/')))
+        else:
+            # NOTE: we force folder to folder here with the trailing /
+            # makes the function easier to use but limits our ability to pull remote patterns..
+            upload_cmd = [
+                '{}/'.format(localdir.rstrip('/')),
+                '{}@{}:{}/'.format(user, ipaddress, remotedir.rstrip('/')),
+            ]
+            if not upload:
+                upload_cmd.reverse()
         cmd += upload_cmd
         logger.info(shlex.join(cmd))
         self.rsync_process = subprocess.Popen(
@@ -724,16 +889,21 @@ class DevkitClient(object):
             stderr=subprocess.STDOUT,
             creationflags=SUBPROCESS_CREATION_FLAGS,
             )
+        rsync_output = []
         while True:
             output = self.rsync_process.stdout.readline()
             if output == b'' and self.rsync_process.poll() is not None:
                 break
             if output:
-                logger.info(output.decode('utf-8').strip())
+                line = output.decode('utf-8').strip()
+                rsync_output.append(line)
+                logger.info(line)
         retcode = self.rsync_process.wait()
         self.rsync_process = None
         if retcode != 0:
-            raise subprocess.CalledProcessError(retcode, cmd)
+            exc = subprocess.CalledProcessError(retcode, cmd)
+            exc.rsync_output = rsync_output
+            raise exc
         return retcode
 
     def test_cygpath(self, _path):
@@ -762,12 +932,46 @@ class DevkitClient(object):
             ],
             creationflags=SUBPROCESS_CREATION_FLAGS,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE,
         )
-        output = str(p.communicate()[0], 'utf-8')
-        logger.debug(output)
+        stdout, stderr = p.communicate()
+
+        if stderr:
+            logger.debug(f'cygpath stderr: {stderr.decode("utf-8", "replace")}')
+
         assert p.returncode == 0
+        output = stdout.decode('utf-8')
+        logger.debug(output)
         return output.split('\n')[0]
+
+
+# rsync exit codes for partial transfers caused by file/content problems
+# (23: some files/attrs were not transferred, 24: vanished source files),
+# as opposed to transport, auth, or protocol failures
+RSYNC_PARTIAL_TRANSFER_CODES = (23, 24)
+
+
+def rsync_error_suggests_clean_upload(exc):
+    '''True when a failed rsync_transfer looks like a remote content conflict that
+    a retry with 'Delete extraneous remote files' (--delete --delete-excluded)
+    may fix - e.g. a stale non-empty remote directory blocking a new symlink.'''
+    return (
+        isinstance(exc, subprocess.CalledProcessError)
+        and exc.returncode in RSYNC_PARTIAL_TRANSFER_CODES
+        and bool(getattr(exc, 'rsync_output', None))
+    )
+
+
+def rsync_error_detail(rsync_output, max_lines=15):
+    '''Pull the informative lines out of captured rsync output for display in an
+    error dialog. Falls back to the output tail when nothing looks like an error.'''
+    if not rsync_output:
+        return ''
+    markers = ('could not', 'cannot', 'error', 'failed', 'denied')
+    interesting = [line for line in rsync_output if any(m in line.lower() for m in markers)]
+    if not interesting:
+        interesting = rsync_output
+    return '\n'.join(interesting[-max_lines:])
 
 
 class Machine:
@@ -863,14 +1067,15 @@ def resolve_machine(name, devkit1=(), login=None, need_login=True,
         logger.debug('Requesting /properties.json')
         request = urllib.request.Request(f'http://{machine.address}:{machine.http_port}/properties.json')
         try:
-            result = urllib.request.urlopen(
+            response = urllib.request.urlopen(
                 request,
                 timeout=REQUEST_TIMEOUT
                 )
         except socket.error as e:
             pass
         else:
-            json_object = json.load(result)
+            json_object = json.load(response)
+            response.close()
             logger.debug('-> %r', json_object)
 
             if 'settings' in json_object:
@@ -892,7 +1097,7 @@ def resolve_machine(name, devkit1=(), login=None, need_login=True,
         logger.debug('Requesting /login-name')
         request = urllib.request.Request(f'http://{machine.address}:{machine.http_port}/login-name')
         try:
-            result = urllib.request.urlopen(
+            response = urllib.request.urlopen(
                 request,
                 timeout=REQUEST_TIMEOUT
                 )
@@ -908,7 +1113,8 @@ def resolve_machine(name, devkit1=(), login=None, need_login=True,
                 "Unable to connect to devkit on that address. "
                 "Check the devkit is running: %s", e)
         else:
-            machine.login = result.read().decode('utf-8', 'strict').strip()
+            machine.login = response.read().decode('utf-8', 'strict').strip()
+            response.close()
 
     return machine
 
@@ -943,12 +1149,14 @@ def register(args):
         headers={'Content-Type': 'text/plain'},
         method='POST'
         )
-    return urllib.request.urlopen(
+    response = urllib.request.urlopen(
         request,
         # If there is a prompt in the Steam client, this may take a while
         timeout=30
         )
-
+    ret = response.read().decode('utf-8', 'strict').strip()
+    response.close()
+    return ret
 
 def read_game_details(machine, gamename):
     game_folder = os.path.join(
@@ -1019,7 +1227,14 @@ def new_or_ensure_game(args):
     (ssh, client, machine) = _open_ssh_for_args_all(args)
 
     gameid = args.name
-    (out_text, _, _) = _simple_ssh(ssh, f'python3 ~/devkit-utils/steamos-prepare-upload --gameid {gameid}', check_status=True)
+    cmd = f'python3 ~/devkit-utils/steamos-prepare-upload --gameid {gameid}'
+    if args.restart_steam:
+        cmd += ' --restart-steam 1'
+    if args.use_mask_unmask:
+        cmd += ' --use-mask-unmask 1'
+    if args.prevent_auto_repair:
+        cmd += ' --prevent-auto-repair 1'
+    (out_text, _, _) = _simple_ssh(ssh, cmd, check_status=True)
     #logger.debug(f'steamos-prepare-upload: {out_text}')
     json_output = json.loads(out_text)
 
@@ -1040,6 +1255,10 @@ def new_or_ensure_game(args):
         extra_cmdline = args.filter_args
     )
 
+    if client._cancel_requested:
+        logger.info('Cancelling by user request')
+        return True
+
     if args.steam_play_debug != SteamPlayDebug.Disabled:
         if get_remote_debuggers() is not None:
             ssh = _open_ssh_for_args(args)
@@ -1047,6 +1266,10 @@ def new_or_ensure_game(args):
 
             remote_home, _, _ = _simple_ssh(ssh, f'realpath ~', silent=True, check_status=True)
             remote_home = remote_home.strip('\n')
+
+            if client._cancel_requested:
+                logger.info('Cancelling by user request')
+                return True
 
             # Transfer the bundled devkit-msvsmon content: patch and remote setup script
             msvsmon_devkit_local_path = os.path.join(ROOT_DIR, 'devkit-msvsmon')
@@ -1059,6 +1282,10 @@ def new_or_ensure_game(args):
                 msvsmon_remote_path
             )
 
+            if client._cancel_requested:
+                logger.info('Cancelling by user request')
+                return True
+
             # Transfer the remote debugging tools that will be deployed
             for remote_debugger in get_remote_debuggers():
                 msvsmon_remote_path_sub = f'{remote_home}/devkit-msvsmon/msvsmon{remote_debugger.year}'
@@ -1069,6 +1296,10 @@ def new_or_ensure_game(args):
                     msvsmon_remote_path_sub
                 )
 
+            if client._cancel_requested:
+                logger.info('Cancelling by user request')
+                return True
+
             # Drop in additional webservices.dll to work around a bug in current Proton release
             webservices_x86 = r'C:\Windows\SysWOW64\webservices.dll'
             webservices_x64 = r'C:\Windows\System32\webservices.dll'
@@ -1076,6 +1307,10 @@ def new_or_ensure_game(args):
             for remote_debugger in get_remote_debuggers():
                 sftp.put(webservices_x86, f'{remote_home}/devkit-msvsmon/msvsmon{remote_debugger.year}/x86/webservices.dll')
                 sftp.put(webservices_x64, f'{remote_home}/devkit-msvsmon/msvsmon{remote_debugger.year}/x64/webservices.dll')
+
+            if client._cancel_requested:
+                logger.info('Cancelling by user request')
+                return True
 
             if args.steam_play_debug == SteamPlayDebug.Wait:
                 # Locate and copy the backend DLLs that support the follow child process functionality
@@ -1108,22 +1343,32 @@ def new_or_ensure_game(args):
                 if not success:
                     raise Exception('The Microsoft Child Process Debugging Power Tool extension could not be located.\nThis is required in order to enable the wait for attach feature.\nPlease check documentation on partner site.\n')
 
+            if client._cancel_requested:
+                logger.info('Cancelling by user request')
+                return True
+
             # NOTE: we specify the python interpreter, so even though msvsmoninstall.py is CRLF it gets executed correctly
             command = 'python3 ~/devkit-msvsmon/msvsmoninstall.py'
             _simple_ssh(ssh, command, check_status=True)
         else:
             raise Exception('Cannot setup the remote debug tools. Please install the Visual Studio remote debugging tools on your development system.')
 
+    if args.env_vars:
+        logger.info(f'Environment variables to set for {gameid}: {args.env_vars}')
+
     jsonobject = {
         'gameid': gameid,
         'directory': destdir,
         'argv': args.argv,
+        'env': args.env_vars,
         'settings': {},
+        'force_appid': args.force_appid,
+        'lepton_args': args.lepton_args,
     }
 
     parse_settings_arguments(jsonobject, args)
 
-    if gameid.lower() != 'steam':
+    if gameid not in SIDELOAD_GAMEIDS:
         # the parameter generation is too convoluted for flat command line arguments, so we just pass a json blob
         (out_text, _, _) = _simple_ssh(ssh, f'python3 ~/devkit-utils/steam-client-create-shortcut --parms {shlex.quote(json.dumps(jsonobject))}', check_status=True)
         #logger.debug(f'steam-client-create-shortcut: {out_text}')
@@ -1139,8 +1384,11 @@ def new_or_ensure_game(args):
         # really, we should stop steam and keep gamescope in a holding pattern before we upload ..
         # we still need to write a few critical files though, let's reproduce the useful bits of game-updated here:
 
-        remote_path, _, _ = _simple_ssh(ssh, f'realpath ~/devkit-game', silent=True, check_status=True)
-        remote_path = remote_path.strip('\n')
+        if client._cancel_requested:
+            logger.info('Cancelling by user request')
+            return True
+
+        remote_path = f'/home/{machine.login}/{DEVKIT_TOOL_FOLDER}'
 
         argv_fd, argv_path = tempfile.mkstemp(prefix=f'{gameid}-argv.json', text=True)
         json.dump(jsonobject['argv'], open(argv_path, 'wt'))
@@ -1150,6 +1398,13 @@ def new_or_ensure_game(args):
         sftp = ssh.open_sftp()
         sftp.put(argv_path, str(pathlib.PurePosixPath(remote_path, f'{gameid}-argv.json')))
         sftp.put(settings_path, str(pathlib.PurePosixPath(remote_path, f'{gameid}-settings.json')))
+
+        if args.env_vars:
+            env_fd, env_path = tempfile.mkstemp(prefix=f'{gameid}-env.json', text=True)
+            json.dump(args.env_vars, open(env_path, 'wt'))
+            sftp.put(env_path, str(pathlib.PurePosixPath(remote_path, f'{gameid}-env.json')))
+            os.close(env_fd)
+            os.unlink(env_path)
 
         os.close(argv_fd)
         os.unlink(argv_path)
@@ -1163,21 +1418,19 @@ def set_steam_client(args):
     # Supported incoming args.name values:
     # None, 'default' or 'SteamStatus.OS': reset to the default OS client
     # 'SteamStatus.OS_DEV': setup the default OS client in 'dev mode'
-    # 'steam' or 'SteamStatus.SIDE': setup the sideloaded Steam client
-    if args.name is None or args.name == 'default':
-        args.name = 'SteamStatus.OS'
-    elif args.name == 'steam':
-        args.name = 'SteamStatus.SIDE'
+    # 'steam' or 'SteamStatus.SIDELOADED': setup the sideloaded Steam client
+    if args.set_config is None or args.set_config == 'default':
+        args.set_config = 'SteamStatus.OS'
+    elif args.set_config in SIDELOAD_GAMEIDS:
+        args.set_config = 'SteamStatus.SIDELOADED'
     logger.info(
         "Setting the steam client for the main session to %r on machine %r",
-        args.name,
+        args.set_config,
         args.machine
     )
-    command = f'python3 ~/devkit-utils/steamos-set-steam-client --client {args.name}'
-    if args.command is not None:
-        command += f' --command {shlex.quote(args.command)}'
+    command = f'python3 ~/devkit-utils/steamos-set-steam-client --client {args.set_config} --gameid {args.name}'
     if args.args is not None:
-        command += f' --args {shlex.quote(args.args)}'
+        command += f' --args={shlex.quote(args.args)}'
     if args.gdbserver:
         command += ' --gdbserver'
     ssh = _open_ssh_for_args(args)
@@ -1196,32 +1449,46 @@ def sync_logs(args):
         http_port=getattr(args, 'http_port', DEFAULT_DEVKIT_SERVICE_HTTP),
     )
 
-    local_steamlogs_folder = os.path.join(args.local_folder, 'steam_logs')
-    os.makedirs(local_steamlogs_folder, exist_ok=True)
+    # Build list of remote sources in priority order (first wins on conflicts based on my local testing - seems to contradict documentation wut?)
+    # Priority: steamvr_logs > steam_logs > dumps
+    remote_sources = []
+
+    # SteamVR logs first (highest priority if different from Steam logs)
+    steam_logs_path = REMOTE_STEAM_LOGS_PATH.format(login=machine.login)
+    if args.steamvr_logpath and args.steamvr_logpath != steam_logs_path:
+        remote_sources.append(args.steamvr_logpath)
+
+    remote_sources.append(steam_logs_path)
+    remote_sources.append('/tmp/dumps')
+
+    # Per-device folder structure - rsync will create subdirs by remote path basename
+    local_device_folder = os.path.join(args.local_folder, args.device_name)
+    os.makedirs(local_device_folder, exist_ok=True)
 
     client.rsync_transfer(
-        local_steamlogs_folder,
+        local_device_folder,
         machine.login,
         machine.address,
-        f'/home/{machine.login}/.local/share/Steam/logs',
+        remote_sources,
         delete_extraneous = False,
         skip_newer_files = False,
         verify_checksums = False,
         upload = False,
     )
 
-    local_minidump_folder = os.path.join(args.local_folder, 'minidump')
-    os.makedirs(local_minidump_folder, exist_ok=True)
-
+    # Proton logs from the home directory
+    proton_folder = os.path.join(local_device_folder, 'proton')
+    os.makedirs(proton_folder, exist_ok=True)
     client.rsync_transfer(
-        local_minidump_folder,
+        proton_folder,
         machine.login,
         machine.address,
-        '/tmp/dumps',
+        f'/home/{machine.login}',
         delete_extraneous = False,
         skip_newer_files = False,
         verify_checksums = False,
         upload = False,
+        extra_cmdline = ['--include=steam-*.log', '--exclude=*'],
     )
 
 
@@ -1246,14 +1513,14 @@ def remote_shell(args, remote_commands=None):
     if remote_commands is not None:
         assert type(remote_commands) is list
         ssh_command += remote_commands
-    return run_in_terminal(ssh_command)
+    return run_in_tethered_terminal(ssh_command)
 
 # Returns the child process
-def run_in_terminal(commands):
+def run_in_tethered_terminal(commands):
     cwd = os.getcwd()
-    creationflags=0
     if platform.system() == 'Windows':
-        p = g_custom_terminal.Popen(commands)
+        creationflags = 0
+        p = g_win_custom_terminal.Popen(commands)
         if p is not None:
             return p
 
@@ -1296,8 +1563,8 @@ Start-Sleep -Seconds 3
                 if not os.path.exists(powershell_path):
                     raise Exception('Could not locate powershell.exe. shutil.which failed, not at default location.')
             commands = [powershell_path, '-ExecutionPolicy', 'Bypass', batch.name]
-        # ensures we get a separate console when running out of a shell with pipenv
-        creationflags=subprocess.CREATE_NEW_CONSOLE
+        # ensures we get a separate console when running unpackaged
+        creationflags = subprocess.CREATE_NEW_CONSOLE
         # we cannot use captured output here, we'd actually capture the shell stdout and break the terminal
         logger.info(f'Run in terminal, cwd {cwd!r}: {" ".join(commands)}')
         p = subprocess.Popen(
@@ -1323,10 +1590,9 @@ Start-Sleep -Seconds 3
     if not matched:
         raise Exception('Could not find a suitable terminal to run command!')
     logger.info(f'Run in terminal, cwd {cwd!r}: {" ".join(commands)}')
-    p = g_captured_popen_factory.Popen(
+    p = g_linux_captured_popen_factory.Popen(
         commands,
         cwd,
-        creationflags
     )
     return p
 
@@ -1367,6 +1633,11 @@ def _simple_ssh(ssh, cmd, silent=False, check_status=False):
     return (out_text, err_text, exit_status)
 
 
+class _AutoClosingSSHClient(paramiko.SSHClient):
+    def __del__(self):
+        self.close()
+
+
 def _open_ssh_for_args_all(args, machine=None):
     client = DevkitClient()
     if machine is None:
@@ -1377,7 +1648,7 @@ def _open_ssh_for_args_all(args, machine=None):
             name_type=args.machine_name_type,
             http_port=getattr(args, 'http_port', DEFAULT_DEVKIT_SERVICE_HTTP),
         )
-    ssh = paramiko.SSHClient()
+    ssh = _AutoClosingSSHClient()
     key, key_path, _ = ensure_devkit_key()
     ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
 
@@ -1387,7 +1658,8 @@ def _open_ssh_for_args_all(args, machine=None):
         machine.address,
         username=machine.login,
         pkey=key,
-        timeout=REQUEST_TIMEOUT
+        timeout=REQUEST_TIMEOUT,
+        look_for_keys=False
     )
     return (ssh, client, machine)
 
@@ -1405,13 +1677,18 @@ def _open_ssh_for_args(args):
 
 def _obtain_trace(ssh, sftp, args):
     local_trace_file = args.local_filename
+    os.makedirs(os.path.dirname(local_trace_file), exist_ok=True)
     # technically unsecure .. we obtain a unique temp file, delete it and let the gpu-trace service write it out again (tm)
-    out_text, _, _ = _simple_ssh(ssh, f'mktemp -p /tmp XXXXXXXXX-gpu-trace.zip', silent=True, check_status=True)
+    out_text, _, _ = _simple_ssh(ssh, 'mktemp -p /tmp XXXXXXXXX-trace.zip', silent=True, check_status=True)
     remote_trace_file = out_text.strip('\n')
     _simple_ssh(ssh, f'rm {remote_trace_file}', silent=True, check_status=True)
 
     capture_cmd = f'gpu-trace --capture --no-gpuvis -o {remote_trace_file}'
     _, err_text, exit_status = _simple_ssh(ssh, capture_cmd)
+
+    # On Steam Deck gpu-trace is installed by default, but not yet on Steam Frame
+    if exit_status != 0 and err_text.find('gpu-trace: command not found') != -1:
+        raise Exception(f'gpu-trace not found - install the gpu-trace package and reboot!\n{err_text}')
 
     if exit_status != 0 or err_text.find('Failed to capture trace') != -1:
         # recognize this error, tell the daemon to start tracing
@@ -1419,6 +1696,8 @@ def _obtain_trace(ssh, sftp, args):
         logger.info('start tracing and try again')
         start_cmd = 'gpu-trace --start'
         _simple_ssh(ssh, start_cmd)
+        logger.info('sleep and let buffers fill up')
+        time.sleep(5)
         # issue again
         _, err_text, exit_status = _simple_ssh(ssh, capture_cmd)
 
@@ -1445,7 +1724,7 @@ def gpu_trace(args):
             raise Exception(f'Invalid GPU Vis path - does not exist: {args.gpuvis_path}')
         gpuvis_cmd = [args.gpuvis_path, local_trace_file]
         logger.info(' '.join(gpuvis_cmd))
-        g_captured_popen_factory.Popen(gpuvis_cmd)
+        spawn_detached(gpuvis_cmd)
 
 
 def rgp_capture(args):
@@ -1458,30 +1737,49 @@ def rgp_capture(args):
     # Steam client sets RADV_THREAD_TRACE_TRIGGER=/tmp/rgp.trigger
     # we could set to a different path, but atm RADV always writes the trace to /tmp regardless of the location of the trigger
     _simple_ssh(ssh, 'touch /tmp/rgp.trigger', silent=True)
+    logger.info('RGP: trigger file touched, waiting for capture file to appear')
 
     g_signal_status.emit(status='Wait for trace...')
 
     remote_filename = None
     filename_wait = time.time()
-    while time.time() - filename_wait < 2:
+    while time.time() - filename_wait < 10:
         out_text, _, exit_status = _simple_ssh(ssh, 'ls -1t /tmp/*.rgp', silent=True)
         if exit_status == 0:
             break
-        time.sleep(.1)
+        time.sleep(.5)
     if exit_status != 0:
-        raise Exception('Timeout waiting for capture file. Have you enabled RGP capture in the Steam client, are you running a Vulkan title?')
+        raise Exception('Timeout waiting for capture file. Vulkan titles only. Check "Enable Graphics Profiling" in Developer settings on the device.')
     remote_path = out_text.split('\n')[0]
     remote_filename = pathlib.PurePosixPath(remote_path).parts[-1]
+    logger.info(f'RGP: capture file appeared after {time.time() - filename_wait:.1f}s: {remote_path}')
 
-    # wait for the full write by checking on the size
+    # wait for the full write by checking on the size and making sure the file is not longer opened
     size = 0
+    stable_count = 0
+    writer_active = False
+    write_wait = time.time()
     while True:
+        if time.time() - write_wait > 60:
+            raise Exception(f'Timeout waiting for capture file to finish writing: {remote_path}')
         out_text, _, _ = _simple_ssh(ssh, f'stat -c %s {remote_path}', silent=True, check_status=True)
         updated_size = int(out_text)
-        if updated_size != 0 and updated_size == size:
-            break
+        _, _, fuser_status = _simple_ssh(ssh, f'fuser {remote_path}', silent=True, check_status=False)
+        now_writing = fuser_status == 0
+        if now_writing != writer_active:
+            logger.info(f'RGP: {"writer holding file open" if now_writing else "file no longer held open"} (size={updated_size})')
+            writer_active = now_writing
+        if updated_size != 0 and updated_size == size and not writer_active:
+            stable_count += 1
+            if stable_count >= 3:
+                break
+        else:
+            if updated_size != size:
+                logger.info(f'RGP: capture file growing, size={updated_size}')
+            stable_count = 0
         size = updated_size
         time.sleep(.5)
+    logger.info(f'RGP: write complete after {time.time() - write_wait:.1f}s, size={size}')
 
     g_signal_status.emit(status='Download trace...')
 
@@ -1490,36 +1788,108 @@ def rgp_capture(args):
     local_path = os.path.join(args.local_folder, remote_filename)
     sftp = ssh.open_sftp()
     sftp.get(remote_path, local_path)
-    logger.info(f'Downloaded to {local_path}')
+    local_size = os.path.getsize(local_path)
+    if local_size != size:
+        raise Exception(f'Downloaded capture truncated: {local_size} bytes locally vs {size} on device: {local_path}')
+    logger.info(f'Downloaded to {local_path} ({local_size} bytes)')
 
     if args.launch:
         g_signal_status.emit(status='Launch profiler...')
         if not os.path.exists(args.rgp_path):
             raise Exception(f'Invalid Radeon GPU Profiler path - does not exist: {args.rgp_path}')
         profiler_cmd = [args.rgp_path, local_path]
-        g_captured_popen_factory.Popen(profiler_cmd)
+        spawn_detached(profiler_cmd)
 
 
 def config_steam_wrapper_flags(devkit, enable, disable):
+    '''NOTE: This isn't as generic as you think!
+    steam-launch-wrapper only reads a hardcoded set of possible environment variables from this location.
+    '''
     ssh = _open_ssh_for_args(ResolveMachineArgs(devkit))
     _simple_ssh(ssh, 'mkdir -p $XDG_RUNTIME_DIR/steam/env', silent=True, check_status=True)
     if disable:
         for env in disable:
             logger.info(f'Turn off Steam launch flag: {env}')
-            _simple_ssh(ssh, f'rm -f $XDG_RUNTIME_DIR/steam/env/{env}', silent=True, check_status=True)
+            _simple_ssh(ssh, f'rm -f $XDG_RUNTIME_DIR/steam/env/{shlex.quote(env)}', silent=True, check_status=True)
     if enable:
         for (k,v) in enable.items():
             logger.info(f'Set Steam launch flag: {k}={v}')
-            _simple_ssh(ssh, f'echo {v} > $XDG_RUNTIME_DIR/steam/env/{k}', silent=True, check_status=True)
+            _simple_ssh(ssh, f'echo {shlex.quote(str(v))} > $XDG_RUNTIME_DIR/steam/env/{shlex.quote(k)}', silent=True, check_status=True)
     return (enable, disable)
+
+
+def _session_select_command(session_arg):
+    # SteamOS 3.9+ prefers holo-session-select; SteamOS 3.8 and earlier only have steamos-session-select.
+    # Determine the right binary on the device at execution time instead of relying on a cached value.
+    return f'if command -v holo-session-select >/dev/null 2>&1; then holo-session-select {session_arg}; else steamos-session-select {session_arg}; fi'
 
 
 def restart_session(args):
     ssh = _open_ssh_for_args(args)
-    (_, _, exit_status) = _simple_ssh(ssh, RESTART_SESSION, check_status=True)
+    # FIXME: unify session management between SteamOS and Steam Frame
+    if args.is_deckard:
+        (_, _, exit_status) = _simple_ssh(ssh, 'systemctl --user unmask steam ; systemctl --user restart steam')
+    else:
+        _simple_ssh(ssh, _session_select_command('gamescope'), check_status=True)
+
+
 
 
 def screenshot(args):
+    if args.is_deckard:
+        ssh = _open_ssh_for_args(args)
+        # we do not set filename and timestamp options on the script, we manage those ourselves
+        cmd = ['python3', '~/devkit-utils/deckard-capture', '--json']
+
+        (out_text, _, exit_status) = _simple_ssh(ssh, ' '.join(cmd))
+        if exit_status != 0:
+            try:
+                result = json.loads(out_text)
+                error_msg = result.get('error', out_text)
+            except json.JSONDecodeError:
+                error_msg = out_text
+            raise Exception(f'Steam Frame capture failed: {error_msg}')
+
+        try:
+            result = json.loads(out_text)
+            if not result.get('success', False):
+                raise Exception(f'Steam Frame capture failed: {result.get("error", "Unknown error")}')
+        except json.JSONDecodeError:
+            raise Exception('Failed to parse deckard-capture output')
+
+        remote_path = result.get('output')
+        remote_filename = pathlib.PurePosixPath(remote_path).parts[-1]
+        if args.folder is None or len(args.folder) == 0:
+            logger.warning(f'Screenshot folder is not set - forcing to {os.getcwd()}')
+            args.folder = os.getcwd()
+        if args.filename is None or len(args.filename) == 0:
+            args.filename = remote_filename
+        suffix = pathlib.Path(remote_filename).suffix
+        filename = str(pathlib.Path(args.filename).with_suffix(''))
+        if args.do_timestamp:
+            timestamp = '-' + datetime.datetime.now().strftime('%Y%m%d%H%M%S')
+            local_path = str(pathlib.Path(args.folder, filename + timestamp)) + suffix
+        else:
+            local_path = str(pathlib.Path(args.folder, filename)) + suffix
+        if os.path.exists(local_path):
+            # do not overwrite ..
+            suffix = pathlib.Path(local_path).suffix
+            base = local_path[:-len(suffix)]
+            i = 0
+            while True:
+                test_path = f'{base}_{i:03}{suffix}'
+                if not os.path.exists(test_path):
+                    local_path = test_path
+                    break
+                i += 1
+        os.makedirs(os.path.dirname(local_path), exist_ok=True)
+        sftp = ssh.open_sftp()
+        sftp.get(remote_path, local_path)
+        logger.info(f'Downloaded to {local_path}')
+        _simple_ssh(ssh, f'rm "{remote_path}"', silent=True)
+
+        return f'Screenshot saved to {local_path}'
+
     ssh = _open_ssh_for_args(args)
     # gamescope takes a screenshot asynchronously - we have to wait after signaling
     # wipe any existing screenshot first:
@@ -1631,8 +2001,9 @@ def set_session(args):
         _simple_ssh(ssh, 'echo wayland > ${XDG_CONF_DIR:-"$HOME/.config"}/steamos-session-type')
     else:
         _simple_ssh(ssh, 'rm -f ${XDG_CONF_DIR:-"$HOME/.config"}/steamos-session-type')
-    _simple_ssh(ssh, f'steamos-session-select {select_arg}')
+    _simple_ssh(ssh, _session_select_command(select_arg))
     if args.wait:
+        steamos_status = None
         count = 0
         while count < 5:
             count += 1
@@ -1719,11 +2090,34 @@ def sync_pattern(devkit, host_folder, pattern):
 
 def set_renderdoc_replay(devkit, enable):
     (ssh, _, machine) = _open_ssh_for_args_all(ResolveMachineArgs(devkit))
-    _simple_ssh(ssh, 'killall -9 renderdoccmd', silent=True, check_status=False)
+    _simple_ssh(
+        ssh,
+        'systemctl --user stop devkit-renderdoc-replay 2>/dev/null; killall -9 renderdoccmd',
+        silent=True,
+        check_status=False,
+    )
     if enable:
         # renderdoccmd adds a 'RenderDoc/' subfolder..
-        _simple_ssh(ssh, f'RENDERDOC_TEMP=/home/{machine.login} renderdoccmd remoteserver -d', silent=True, check_status=True)
+        _simple_ssh(
+            ssh,
+            f'systemd-run --user --unit=devkit-renderdoc-replay --collect '
+            f'env RENDERDOC_TEMP=/home/{machine.login} renderdoccmd remoteserver',
+            silent=True,
+            check_status=True,
+        )
+        (out, _, status) = _simple_ssh(
+            ssh,
+            'sleep 2; pgrep -x renderdoccmd',
+            silent=True,
+            check_status=False,
+        )
+        if status != 0 or not out.strip():
+            raise Exception('renderdoc replay server did not stay running after launch')
 
 def enable_cef_debugging(devkit):
     ssh = _open_ssh_for_args(ResolveMachineArgs(devkit))
     _simple_ssh(ssh, 'touch ~/.steam/steam/.cef-enable-remote-debugging')
+
+def run_game(devkit, gameid):
+    ssh = _open_ssh_for_args(ResolveMachineArgs(devkit))
+    _simple_ssh(ssh, f'python3 ~/devkit-utils/steam-devkit-rpc run-game gameid={gameid}', check_status=True)
