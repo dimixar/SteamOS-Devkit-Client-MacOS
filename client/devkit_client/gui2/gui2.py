@@ -570,6 +570,10 @@ class DevkitCommands:
         return self.executor.submit(self._sync_pattern, *args)
 
     def _browse_files(self, devkit):
+        if sys.platform == 'darwin':
+            from devkit_client.macos_file_browser import browse_device_files
+            return browse_device_files(devkit.machine)
+
         filezilla = None
         if platform.system() == 'Windows':
             filezilla = self._windows_find_filezilla()
@@ -3537,13 +3541,13 @@ class BrowseFiles(SubTool):
     BUTTON_NAME = 'Browse Device Files'
 
     def on_pressed(self, name, selected_devkit, **kwargs):
-        if name != self.BUTTON_NAME:
+        if name != self.BUTTON_NAME or selected_devkit is None:
             return
         spawn_future = self.devkit_commands.browse_files(selected_devkit)
         self.toolbar.modal_dialog = ModalWait(
             self.viewport,
             self.toolbar,
-            'Starting FileZilla',
+            f'Open device files on {selected_devkit.name}',
             spawn_future,
             exit_on_success=True,
         )
