@@ -26,7 +26,7 @@ uv run --locked --python 3.12 python client/devkit-gui.py
 
 The first build or source run compiles the pinned GUI dependency. Use Homebrew’s `rsync` ahead of `/usr/bin/rsync` for deployment; the system version may lack options used by the client. Pair and deploy on a trusted network: upstream does not strictly verify the Deck’s SSH host key.
 
-The GUI’s remote-shell button still looks for `konsole`, `gnome-terminal`, or `xterm`; it does not launch Terminal.app. Valve’s Windows and Linux instructions follow.
+**Remote Shell** opens an SSH tab in [Rex](https://www.superlogical.com/rex) when available. macOS may ask for permission to control Rex on first use. If Rex is unavailable or you deny automation permission, the client opens the shell in macOS Terminal instead. Valve’s Windows and Linux instructions follow.
 
 # Windows development: one time system configuration
 

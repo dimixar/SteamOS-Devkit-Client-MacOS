@@ -22,5 +22,6 @@ app = BUNDLE(files, name=name + '.app', bundle_identifier='com.dimixar.steamos-d
              icon=str(root / '.artifacts' / 'macos-package' / 'Devkit.icns'),
              info_plist={
                  'NSLocalNetworkUsageDescription': 'Discover and connect to SteamOS devkits on your local network.',
+                 'NSAppleEventsUsageDescription': 'Open an interactive SteamOS devkit shell in Rex.',
                  'NSBonjourServices': ['_steamos-devkit._tcp'],
              })

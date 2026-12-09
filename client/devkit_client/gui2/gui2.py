@@ -625,10 +625,11 @@ class DevkitCommands:
 
     def _set_password(self, devkit):
         remote_shell_args = devkit_client.ResolveMachineArgs(devkit)
-        p = devkit_client.set_password(remote_shell_args)
-        # wait under the modal so the UI can trigger a refresh afterwards
-        p.communicate()
-        logger.info(f'set_password child process exited with code {p.returncode}')
+        launcher = devkit_client.set_password(remote_shell_args)
+        # macOS hands the command off to a terminal app and cannot wait for the SSH session.
+        if not isinstance(launcher, subprocess.CompletedProcess):
+            launcher.communicate()
+            logger.info(f'set_password child process exited with code {launcher.returncode}')
 
     def set_password(self, *args):
         return self.executor.submit(self._set_password, *args)
@@ -2760,18 +2761,18 @@ class RemoteShell:
     def setup(self):
         self.toolbar.signal_pressed.connect(self.on_pressed)
 
-    def on_pressed(self, name , **kwargs):
-        if name != self.BUTTON_NAME:
+    def on_pressed(self, name, **kwargs):
+        devkit = self.devkits_window.selected_devkit
+        if name != self.BUTTON_NAME or devkit is None:
             return
-        f = self.devkit_commands.open_remote_shell(self.devkits_window.selected_devkit)
-        f.add_done_callback(self.on_open_remote_shell_done)
-
-    def on_open_remote_shell_done(self, f):
-        try:
-            p = f.result()
-            logger.info(f'Remote shell started, pid {p.pid}')
-        except Exception as e:
-            devkit_client.log_exception(e)
+        shell_future = self.devkit_commands.open_remote_shell(devkit)
+        self.toolbar.modal_dialog = ModalWait(
+            self.toolbar.viewport,
+            self.toolbar,
+            f'Open remote shell on {devkit.name}',
+            shell_future,
+            exit_on_success=True,
+        )
 
 
 class CEFConsole(SubTool):

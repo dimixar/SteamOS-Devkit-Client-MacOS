@@ -1517,10 +1517,15 @@ def remote_shell(args, remote_commands=None):
         ssh_command += remote_commands
     return run_in_tethered_terminal(ssh_command)
 
-# Returns the child process
+# Returns the terminal launcher: a completed request on macOS, a child process elsewhere.
 def run_in_tethered_terminal(commands):
     cwd = os.getcwd()
-    if platform.system() == 'Windows':
+    system = platform.system()
+    if system == 'Darwin':
+        from devkit_client.macos_terminal import open_terminal
+        return open_terminal(commands, cwd)
+
+    if system == 'Windows':
         creationflags = 0
         p = g_win_custom_terminal.Popen(commands)
         if p is not None:
